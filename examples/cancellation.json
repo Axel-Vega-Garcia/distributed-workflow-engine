@@ -1,0 +1,9 @@
+{
+  "id": "cancellation",
+  "name": "Cancellation demo",
+  "tasks": [
+    {"id": "wait", "type": "work"},
+    {"id": "wait-again", "type": "work", "depends_on": ["wait"]},
+    {"id": "finish", "type": "noop", "depends_on": ["wait-again"]}
+  ]
+}

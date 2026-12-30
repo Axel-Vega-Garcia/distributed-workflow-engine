@@ -5,9 +5,91 @@ The central engineering question is how a workflow can keep making progress
 when a worker crashes, a request times out, or a coordinator restarts.
 We implement the scheduler and execution engine in Go using the standard library.
 
-**Current milestone:** The coordinator serves a single HTTP liveness endpoint.
-The workflow package runs validated workflows sequentially in memory.
-Workflow execution is available through Go only.
+The coordinator accepts workflows over HTTP, runs them in memory, and
+exposes live status and cancellation. Up to four workflows can run at once
+by default. Tasks within each workflow run sequentially.
+
+## Windows demo
+
+Open two PowerShell terminals in VS Code at the repository root. Use Go
+1.22 or newer. In the first terminal, start the localhost-only coordinator.
+
+```powershell
+go run ./cmd/coordinator -max-workflows 4
+```
+
+In the second terminal, set up the following commands. Use a positive
+workflow limit in the first terminal to change capacity.
+
+```powershell
+$base = 'http://127.0.0.1:8080'
+Invoke-RestMethod "$base/healthz"
+
+function Submit-DemoWorkflow([string]$Name) {
+    Invoke-RestMethod -Method Post -Uri "$base/workflows" -ContentType 'application/json' -InFile ".\examples\$Name.json"
+}
+
+$run = Submit-DemoWorkflow linear
+$url = "$base/workflows/$($run.id)"
+do {
+    $state = Invoke-RestMethod $url
+    $state.tasks | Format-Table task_id, status, error_message
+    if ($state.status -eq 'running') { Start-Sleep -Milliseconds 500 }
+} while ($state.status -eq 'running')
+```
+
+Run the next block together so cancellation arrives before the work finishes.
+
+```powershell
+$run = Submit-DemoWorkflow cancellation
+$url = "$base/workflows/$($run.id)"
+Invoke-RestMethod -Method Post -Uri "$url/cancel"
+Invoke-RestMethod $url | ConvertTo-Json -Depth 5
+
+foreach ($name in 'branching', 'failure') {
+    $run = Submit-DemoWorkflow $name
+    (Invoke-RestMethod "$base/workflows/$($run.id)").tasks | Format-Table task_id, status, error_message
+}
+(Invoke-RestMethod "$base/workflows").executions | Format-Table id, workflow_id, status
+```
+
+Repeat the GET or list command to see terminal states. The [examples](examples)
+use only `noop` (immediate success), `work` (a cancelable five-second wait)
+and `fail` (intentional error). The branching example joins two successful
+branches. The failure example skips the blocked task. No user code is executed.
+
+Press Ctrl+C in the first terminal to stop. HTTP shutdown and workflow
+cancellation share a five-second deadline. All history is lost on exit.
+
+## Workflow API
+
+| Method and path | Successful response |
+| --- | --- |
+| `GET /healthz` | 200 with plain text `ok` |
+| `POST /workflows` | 202 with a server-generated `id` and a `Location` header |
+| `GET /workflows` | 200 with an `executions` array of summaries in submission order |
+| `GET /workflows/{id}` | 200 with an execution snapshot and its `tasks` |
+| `POST /workflows/{id}/cancel` | 202 with the `id` once cancellation is requested. Send an empty body. |
+
+Submit one JSON definition with an `id` and nonempty `tasks`. Each task
+needs an `id` and `type`. Use `depends_on` for prerequisite IDs and optional
+`name` fields for readability. The URL uses the returned execution ID.
+Timestamps are RFC 3339. A zero timestamp (year 0001) indicates an event
+that has not occurred. Failures include `error_message`.
+
+Workflow errors use `{"error":"..."}`. Malformed JSON, unknown fields or
+nonempty cancellation bodies return 400. Other responses include 404 for
+missing executions, 405 for unsupported methods, 409 for repeated or terminal
+cancellation, 413 above 1 MiB, 422 for invalid definitions or unknown task
+types, 429 when all slots are occupied, and 503 during manager shutdown.
+There is no waiting queue for excess submissions.
+
+The [manager](internal/workflow/manager.go) owns a context and goroutine per
+accepted run. Disconnecting the submitting client does not cancel execution.
+A read/write mutex protects admission, state transitions and snapshots.
+Handlers run outside the lock. Cancellation keeps a slot occupied until
+the handler returns. Completed records stay in memory until exit, so history
+can grow without bound. Keep this unauthenticated demo on localhost.
 
 ## Local execution
 
@@ -49,25 +131,6 @@ eligible. If the queue drains early, a cycle blocks the remaining tasks.
 Building and validating the graph takes expected O(V + E) time and O(V + E)
 space for V tasks and E dependency declarations.
 
-## Run locally
-
-Use Go 1.22 or newer. This milestone uses only the Go standard library.
-From the repository root, run
-
-```sh
-go version
-go run ./cmd/coordinator
-```
-
-In a second terminal, send a request with curl (use `curl.exe` in Windows PowerShell).
-
-```sh
-curl -i http://127.0.0.1:8080/healthz
-```
-
-Expect `200 OK` with the plain-text body `ok` followed by a newline.
-The coordinator listens on the local machine only. Stop it with Ctrl+C.
-
 ## How the coordinator works
 
 - [cmd/coordinator/main.go](cmd/coordinator/main.go) sets the listen address,
@@ -90,7 +153,8 @@ go test ./...
 An empty formatting report means the code is formatted. Run `gofmt -w` on
 any listed files. [GitHub Actions](.github/workflows/ci.yml) runs the same
 checks on pushes and pull requests.
-See [measurements](docs/benchmarks.md) for test counts, coverage, and planned benchmarks.
+Also run `go test -race ./...` locally with a supported toolchain.
+See [measurements](docs/benchmarks.md) for test counts, coverage, and benchmarks.
 
 ## Roadmap
 
@@ -100,7 +164,8 @@ See [measurements](docs/benchmarks.md) for test counts, coverage, and planned be
 | 2a. Workflow models | Create independent workflow and task execution records from a definition. |
 | 2b. Dependency graph | Validate dependencies, detect cycles, and produce a deterministic topological order. |
 | 2c. In-memory scheduling | Track remaining prerequisites per run and make tasks ready as their dependencies succeed. |
-| 2d. Local execution (current) | Run handlers sequentially with fail-fast errors and cooperative cancellation. |
+| 2d. Local execution | Run handlers sequentially with fail-fast errors and cooperative cancellation. |
+| 2e. Execution management (current) | Submit, inspect, and cancel concurrent workflows through a local HTTP API. |
 | 3. Durability | Persist transitions in PostgreSQL and test recovery after a coordinator restart. |
 | 4. Distributed workers | Define a gRPC API with Protocol Buffers. Test concurrent task claims, worker failures, retries, and duplicate completions. |
 | 5. Operations | Package services with Docker, expose Prometheus metrics, and build Grafana dashboards. |

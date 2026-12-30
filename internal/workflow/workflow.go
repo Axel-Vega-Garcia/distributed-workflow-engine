@@ -5,17 +5,17 @@ import "time"
 
 // Definition describes the work shared by all executions of a workflow.
 type Definition struct {
-	ID    string
-	Name  string
-	Tasks []TaskDefinition
+	ID    string           `json:"id"`
+	Name  string           `json:"name"`
+	Tasks []TaskDefinition `json:"tasks"`
 }
 
 // TaskDefinition identifies dependencies by task ID within the same definition.
 type TaskDefinition struct {
-	ID        string
-	Name      string
-	Type      string
-	DependsOn []string
+	ID        string   `json:"id"`
+	Name      string   `json:"name"`
+	Type      string   `json:"type"`
+	DependsOn []string `json:"depends_on"`
 }
 
 type TaskStatus string
@@ -43,25 +43,25 @@ const (
 // Execution holds the state of one workflow run. Start and finish times
 // remain zero until the corresponding events occur.
 type Execution struct {
-	ID           string
-	WorkflowID   string
-	Status       WorkflowStatus
-	CreatedAt    time.Time
-	StartedAt    time.Time
-	FinishedAt   time.Time
-	ErrorMessage string
-	Tasks        []TaskExecution
+	ID           string          `json:"id"`
+	WorkflowID   string          `json:"workflow_id"`
+	Status       WorkflowStatus  `json:"status"`
+	CreatedAt    time.Time       `json:"created_at"`
+	StartedAt    time.Time       `json:"started_at"`
+	FinishedAt   time.Time       `json:"finished_at"`
+	ErrorMessage string          `json:"error_message,omitempty"`
+	Tasks        []TaskExecution `json:"tasks,omitempty"`
 }
 
 // TaskExecution is identified by the pair (WorkflowExecutionID, TaskID).
 type TaskExecution struct {
-	WorkflowExecutionID string
-	TaskID              string
-	Status              TaskStatus
-	CreatedAt           time.Time
-	StartedAt           time.Time
-	FinishedAt          time.Time
-	ErrorMessage        string
+	WorkflowExecutionID string     `json:"workflow_execution_id"`
+	TaskID              string     `json:"task_id"`
+	Status              TaskStatus `json:"status"`
+	CreatedAt           time.Time  `json:"created_at"`
+	StartedAt           time.Time  `json:"started_at"`
+	FinishedAt          time.Time  `json:"finished_at"`
+	ErrorMessage        string     `json:"error_message,omitempty"`
 }
 
 // NewExecution creates independent pending state for a caller-supplied run ID.

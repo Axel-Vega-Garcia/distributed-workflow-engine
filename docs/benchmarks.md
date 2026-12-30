@@ -127,6 +127,45 @@ They exclude application work, network I/O and storage.
 | branching | 10000 | 9999 | Scheduler | 1640112 | 6097156 | 1532144 | 5 |
 | branching | 10000 | 9999 | Engine | 6414397 | 1558995 | 3422021 | 30041 |
 
+## Milestone 2e — execution management and HTTP status
+
+Measured 2026-12-30 in the working tree based on `7a25093`. Go 1.27.5,
+Windows build 26300, amd64, Intel Core Ultra 7 155U, 14 logical processors.
+Formatting, vet, tests and `go test -race -count=1 ./...` passed locally.
+The uncached coverage procedure above produced the following results.
+
+| Package | Top-level tests passed | Subtests passed | Statement coverage |
+| --- | ---: | ---: | ---: |
+| cmd/coordinator | 1 | 0 | 50.0% |
+| internal/coordinator | 6 | 14 | 92.0% |
+| internal/workflow | 12 | 21 | 92.7% |
+| Total | 19 | 35 | 88.7% (299/337) |
+
+The tests include concurrent HTTP submissions and reads, cancellation and
+loopback server shutdown. Hosted CI verification is pending. The public
+Actions runs API returned 404 and the GitHub CLI was unavailable.
+
+Run the [status benchmark](../internal/coordinator/workflows_test.go) from
+the repository root in PowerShell.
+
+```powershell
+go test ./internal/coordinator -run '^$' -bench '^BenchmarkExecutionStatus$' -benchmem -benchtime 1s -count 3
+```
+
+Each sample targets one second. Values below are the medians of three
+samples per column. Each operation handles one serial `GET /workflows/{id}`
+using the Go HTTP router, a locked execution snapshot, JSON encoding, and a
+fresh `httptest.ResponseRecorder`. The request is reused. Setup creates and
+completes one workflow of independent no-op tasks before timing. Network I/O,
+submission, validation and execution are excluded. This measures local status
+response cost, separate from the scheduler and engine measurements above.
+
+| Tasks returned | Median ns/op | Observed ns/op range | Median B/op | Median allocs/op |
+| ---: | ---: | ---: | ---: | ---: |
+| 10 | 12812 | 12665–16275 | 5385 | 13 |
+| 100 | 122528 | 117745–139262 | 40601 | 13 |
+| 1000 | 1189008 | 1136686–1203968 | 494459 | 15 |
+
 ## Future performance and reliability measurements
 
 Distributed throughput, application workload latency and recovery remain unmeasured.

@@ -1,0 +1,10 @@
+{
+  "id": "branching",
+  "name": "Branching demo",
+  "tasks": [
+    {"id": "start", "type": "noop"},
+    {"id": "left", "type": "noop", "depends_on": ["start"]},
+    {"id": "right", "type": "noop", "depends_on": ["start"]},
+    {"id": "merge", "type": "noop", "depends_on": ["left", "right"]}
+  ]
+}

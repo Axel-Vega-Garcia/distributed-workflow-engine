@@ -1,0 +1,9 @@
+{
+  "id": "failure",
+  "name": "Failure demo",
+  "tasks": [
+    {"id": "start", "type": "noop"},
+    {"id": "break", "type": "fail", "depends_on": ["start"]},
+    {"id": "blocked", "type": "noop", "depends_on": ["break"]}
+  ]
+}

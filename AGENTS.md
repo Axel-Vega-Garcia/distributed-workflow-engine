@@ -10,13 +10,13 @@ repository without relying on Temporal or another workflow framework.
 
 ## Scope and planned architecture
 
-The coordinator exposes HTTP liveness. The `internal/workflow` package
-validates definitions, schedules tasks per execution, and runs registered
-handlers sequentially in memory. Keep scheduling separate from dispatch.
+The coordinator exposes HTTP liveness and a local workflow API. The
+`internal/workflow` manager owns admission, snapshots, and cancellation.
+Different workflows may overlap. Keep task scheduling separate from dispatch
+and run handlers sequentially within each workflow.
 
 The following responsibilities describe future milestones.
 
-- The coordinator will accept workflow submissions and expose workflow state.
 - PostgreSQL will persist workflow and task state for restart recovery.
 - Workers will claim tasks and report outcomes over gRPC using Protocol
   Buffers. Define retry and duplicate handling before distributing execution.
@@ -42,8 +42,8 @@ The following responsibilities describe future milestones.
   (expect no output), `go vet ./...`, and `go test ./...` from the repository
   root. Record test counts and statement coverage in
   [docs/benchmarks.md](docs/benchmarks.md).
-- When concurrency is introduced, test cancellation and concurrent access,
-  run `go test -race ./...` on a supported toolchain, and avoid timing
+- Test cancellation and concurrent access, run `go test -race ./...`
+  on a supported toolchain, and avoid timing
   assumptions in tests. Add restart and duplicate-delivery tests as those
   behaviors become relevant.
 - Add reproducible benchmarks when performance-relevant behavior is available.

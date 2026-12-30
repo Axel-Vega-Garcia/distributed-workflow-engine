@@ -1,0 +1,9 @@
+{
+  "id": "linear",
+  "name": "Linear demo",
+  "tasks": [
+    {"id": "prepare", "type": "noop"},
+    {"id": "process", "type": "work", "depends_on": ["prepare"]},
+    {"id": "finish", "type": "noop", "depends_on": ["process"]}
+  ]
+}
