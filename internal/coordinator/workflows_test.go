@@ -235,6 +235,94 @@ func TestConcurrentWorkflows(t *testing.T) {
 	}
 }
 
+func TestParallelHTTPIsolation(t *testing.T) {
+	entered := make(chan struct{}, 6)
+	stopping := make(chan struct{}, 4)
+	release := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	engine := DemoEngine()
+	engine["hold"] = func(ctx context.Context, _ workflow.TaskDefinition) error {
+		entered <- struct{}{}
+		select {
+		case <-ctx.Done():
+			stopping <- struct{}{}
+			<-release // cancellation requested, but the handler has not returned
+			return ctx.Err()
+		case <-release:
+			return nil
+		}
+	}
+	m := workflow.NewManagerWithWorkers(engine, 2, 2)
+	h := Routes(m)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	defer func() {
+		unblock()
+		if err := m.Shutdown(ctx); err != nil {
+			t.Error(err)
+		}
+	}()
+	const body = `{"id":"pair","tasks":[{"id":"a","type":"hold"},{"id":"b","type":"hold"},{"id":"c","type":"hold"}]}`
+	first := submit(t, h, body)
+	second := submit(t, h, body)
+	for range 4 {
+		select {
+		case <-entered:
+		case <-ctx.Done():
+			t.Fatal("both workflows should reach two handlers")
+		}
+	}
+	for _, id := range []string{first, second} {
+		run := status(t, h, id)
+		if run.Tasks[0].Status != workflow.TaskRunning || run.Tasks[1].Status != workflow.TaskRunning || run.Tasks[2].Status != workflow.TaskReady {
+			t.Fatalf("unexpected snapshot: %+v", run)
+		}
+	}
+	var reply map[string]string
+	checkResponse(t, request(h, "POST", "/workflows/"+first+"/cancel", ""), 202, &reply)
+	for range 2 {
+		select {
+		case <-stopping:
+		case <-ctx.Done():
+			t.Fatal("cancellation did not reach both workers")
+		}
+	}
+	if run := status(t, h, first); run.Status != workflow.WorkflowRunning || !run.FinishedAt.IsZero() {
+		t.Fatal("premature terminal state")
+	}
+	checkResponse(t, request(h, "POST", "/workflows/"+first+"/cancel", ""), 409, &reply)
+	checkResponse(t, request(h, "POST", "/workflows", body), 429, &reply)
+	var readers sync.WaitGroup
+	for _, id := range []string{first, second} {
+		readers.Add(1)
+		go func() {
+			defer readers.Done()
+			for range 20 {
+				var run workflow.Execution
+				rec := request(h, "GET", "/workflows/"+id, "")
+				if err := json.Unmarshal(rec.Body.Bytes(), &run); err != nil || run.ID != id {
+					t.Errorf("bad snapshot: %v", err)
+					return
+				}
+				for _, task := range run.Tasks {
+					if run.Status != workflow.WorkflowRunning && task.FinishedAt.IsZero() {
+						t.Errorf("terminal snapshot has unfinished task: %+v", task)
+					}
+				}
+			}
+		}()
+	}
+	unblock()
+	readers.Wait()
+	if run := terminal(t, h, first); run.Status != workflow.WorkflowCanceled || run.Tasks[2].Status != workflow.TaskSkipped {
+		t.Fatalf("cancellation: %+v", run)
+	}
+	if run := terminal(t, h, second); run.Status != workflow.WorkflowSucceeded {
+		t.Fatalf("unrelated execution: %+v", run)
+	}
+}
+
 func BenchmarkExecutionStatus(b *testing.B) {
 	for _, size := range []int{10, 100, 1000} {
 		b.Run(fmt.Sprint(size), func(b *testing.B) {

@@ -58,6 +58,7 @@ type TaskExecution struct {
 	WorkflowExecutionID string     `json:"workflow_execution_id"`
 	TaskID              string     `json:"task_id"`
 	Status              TaskStatus `json:"status"`
+	ReadyAt             time.Time  `json:"ready_at"`
 	CreatedAt           time.Time  `json:"created_at"`
 	StartedAt           time.Time  `json:"started_at"`
 	FinishedAt          time.Time  `json:"finished_at"`

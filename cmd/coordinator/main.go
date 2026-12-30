@@ -18,11 +18,12 @@ import (
 
 func main() {
 	limit := flag.Int("max-workflows", coordinator.DefaultLimit, "maximum simultaneous workflows")
+	workers := flag.Int("workers", coordinator.DefaultWorkers, "maximum task handlers per workflow")
 	flag.Parse()
-	if *limit < 1 {
-		log.Fatal("-max-workflows must be positive")
+	if *limit < 1 || *workers < 1 {
+		log.Fatal("-max-workflows and -workers must be positive")
 	}
-	manager := workflow.NewManager(coordinator.DemoEngine(), *limit)
+	manager := workflow.NewManagerWithWorkers(coordinator.DemoEngine(), *limit, *workers)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	listener, err := net.Listen("tcp", "127.0.0.1:8080")

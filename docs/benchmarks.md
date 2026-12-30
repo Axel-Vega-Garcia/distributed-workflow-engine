@@ -166,6 +166,111 @@ response cost, separate from the scheduler and engine measurements above.
 | 100 | 122528 | 117745–139262 | 40601 | 13 |
 | 1000 | 1189008 | 1136686–1203968 | 494459 | 15 |
 
+## Milestone 2f — bounded local task concurrency
+
+Measured 2026-12-30 on the working tree based on `d0eaa93`. Go 1.27.5,
+Windows build 26300, amd64, Intel Core Ultra 7 155U, 14 logical processors
+and benchmark suffix `-14`. These measurements compare workers **within one
+local workflow**. The earlier sequential measurements above are historical.
+Use the one-worker row within each workload as the speedup baseline.
+
+Formatting, vet, tests and the uncached race suite passed. The coverage
+procedure above counted 25 passing top-level tests and 39 passing subtests.
+Statement coverage was 89.6% (380/424), including 93.1% in workflow,
+92.0% in internal/coordinator and 48.4% in cmd/coordinator. The repeated
+race checks below also passed. These runs cover sampled interleavings.
+
+```powershell
+go test -race -count=1 ./...
+go test -race -count=20 -run 'Test(Pool|ParallelHTTP|ConcurrentWorkflows|ServeDrains|ShutdownBounds|ManagerOwns)' ./...
+go test ./internal/workflow -run '^$' -bench '^BenchmarkScaling$' -benchmem -benchtime 400ms -count 3
+```
+
+### Method and workloads
+
+The [scaling benchmark](../internal/workflow/scaling_benchmark_test.go)
+generates each definition once. Worker count is the only workload setting
+that changes within a comparison. Each timed operation runs the full engine,
+including validation, scheduling, handler instrumentation, pool creation
+and cleanup where applicable, result checks and latency collection. The
+one-worker path runs inline. Setup, sample buffer allocation and percentile
+sorting are outside the timer. There is no HTTP, manager, persistence or
+network traffic. Go calibrates iteration counts for the specified duration.
+
+| Work | Tasks | Edges | Work per task |
+| --- | ---: | ---: | --- |
+| noop | 256 | 0 | Record handler entry only |
+| io | 32 | 0 | Request a 3 ms sleep to simulate waiting |
+| cpu | 64 | 0 | 100,000 identical xorshift iterations with a checked result |
+| mixed | 38 | 64 | CPU root, four groups of four waits, one CPU join per group, four more waits per join, one final CPU join |
+
+Task latency spans the scheduler marking the task ready to the first clock
+read inside its handler. This includes queueing and handoff, excludes time
+waiting for prerequisites, and differs from the API's dispatch timestamp.
+Each sample pools all its task latencies and uses nearest-rank percentiles.
+Tasks/s is completed tasks divided by elapsed time. Each column reports the
+median of three samples except the min–max duration range. Speedup is the
+one-worker median time divided by that row's median time. Efficiency is
+speedup divided by worker count. Bytes are cumulative allocations per run.
+Values are rounded after calculation.
+
+| Work | Workers | ms/run | Range (ms) | Tasks/s | P50 ms | P95 ms | Speedup | Efficiency | B/run | Allocs/run |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| noop | 1 | 0.0756 | 0.0755–0.0905 | 3385423 | † | † | 1.00× | 100.0% | 93752 | 22 |
+| noop | 2 | 0.2496 | 0.2391–0.2796 | 1025519 | † | 1.0007 | 0.30× | 15.1% | 94422 | 30 |
+| noop | 4 | 0.2365 | 0.2020–0.2560 | 1082600 | † | 0.9994 | 0.32× | 8.0% | 94755 | 32 |
+| noop | 8 | 0.2205 | 0.1985–0.2283 | 1161129 | † | 0.9955 | 0.34× | 4.3% | 95400 | 36 |
+| io | 1 | 110.8379 | 109.5790–112.2337 | 288.7 | 53.5859 | 103.4018 | 1.00× | 100.0% | 12216 | 19 |
+| io | 2 | 55.5319 | 54.8872–55.5510 | 576.2 | 24.8829 | 51.4701 | 2.00× | 99.8% | 13064 | 29 |
+| io | 4 | 27.5572 | 27.3788–28.5218 | 1161 | 10.9499 | 24.2123 | 4.02× | 100.6% | 13576 | 33 |
+| io | 8 | 13.8484 | 13.8253–14.1159 | 2311 | 3.9370 | 10.6293 | 8.00× | 100.0% | 14603 | 41 |
+| cpu | 1 | 17.8071 | 16.8135–18.3740 | 3594 | 8.5228 | 18.7802 | 1.00× | 100.0% | 24504 | 20 |
+| cpu | 2 | 6.8795 | 6.2916–6.9668 | 9303 | 3.0091 | 6.8240 | 2.59× | 129.4% | 25160 | 28 |
+| cpu | 4 | 3.2036 | 3.0733–3.2286 | 19978 | 1.4987 | 3.0047 | 5.56× | 139.0% | 25480 | 30 |
+| cpu | 8 | 2.2103 | 1.9993–2.5880 | 28956 | 1.0000 | 2.0532 | 8.06× | 100.7% | 26154 | 34 |
+| mixed | 1 | 112.4522 | 111.9608–113.0197 | 337.9 | 24.7125 | 50.7268 | 1.00× | 100.0% | 17136 | 140 |
+| mixed | 2 | 56.6686 | 54.5230–57.4138 | 670.6 | 10.6850 | 24.0175 | 1.98× | 99.2% | 17984 | 150 |
+| mixed | 4 | 28.9178 | 28.4332–29.6560 | 1314 | 3.9099 | 10.7142 | 3.89× | 97.2% | 18510 | 154 |
+| mixed | 8 | 15.0743 | 14.5867–15.4522 | 2521 | † | 4.0453 | 7.46× | 93.2% | 19532 | 162 |
+
+† The recorded percentile was zero. The clock returned the same timestamp
+at readiness and handler entry for many short intervals. These values are
+below the observed timer resolution and do not establish zero latency.
+
+### CPU sensitivity check
+
+Some ratios exceeded 100% efficiency in the short trials. To check how
+sensitive these results were to sample duration, the CPU workload was
+repeated with a one-second target and its own baseline.
+
+```powershell
+go test ./internal/workflow -run '^$' -bench '^BenchmarkScaling$/^cpu$' -benchmem -benchtime 1s -count 3
+```
+
+| Work | Workers | ms/run | Range (ms) | Tasks/s | P50 ms | P95 ms | Speedup | Efficiency | B/run | Allocs/run |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| cpu | 1 | 14.8528 | 14.2316–16.1519 | 4309 | 6.9995 | 16.5134 | 1.00× | 100.0% | 24504 | 20 |
+| cpu | 2 | 7.0618 | 7.0062–7.5319 | 9063 | 3.0128 | 8.1812 | 2.10× | 105.2% | 25192 | 28 |
+| cpu | 4 | 3.4210 | 3.2452–3.4639 | 18708 | 1.0371 | 3.8996 | 4.34× | 108.5% | 25527 | 30 |
+| cpu | 8 | 2.1275 | 2.0616–2.5908 | 30083 | 0.9986 | 2.5057 | 6.98× | 87.3% | 26220 | 34 |
+
+The longer CPU comparison produced 6.98× at eight workers versus 8.06×
+in the shorter comparison. Short runs, CPU frequency and core placement,
+background load and timer granularity may all affect ratios. No affinity,
+power or frequency controls were used. The results do not establish reliable
+superlinear scaling.
+
+No-op workflows slowed down at every parallel setting. Channel operations,
+worker startup and synchronization add cost even with no application work.
+Simulated waits overlap well. The mixed workflow also has serial joins and
+less parallelism near its boundaries. These are synthetic local comparisons.
+They cannot be extrapolated to distributed worker efficiency.
+
+As a separate manual check, the compiled localhost coordinator ran
+`examples/parallel.json` once per setting. One worker took 20.002 seconds
+and four took 5.000 seconds by server timestamps. Polling every 250 ms
+observed peaks of one and four running tasks respectively. Both runs succeeded.
+
 ## Future performance and reliability measurements
 
 Distributed throughput, application workload latency and recovery remain unmeasured.

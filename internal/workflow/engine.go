@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -17,6 +18,14 @@ type Engine map[string]Handler
 // Run validates the whole definition before dispatch. Invalid input returns
 // no execution. Failure or cancellation returns the terminal run and its error.
 func (e Engine) Run(ctx context.Context, id string, d Definition) (*Execution, error) {
+	return e.RunWithWorkers(ctx, id, d, 1)
+}
+
+// RunWithWorkers runs a validated workflow with at most workers simultaneous handlers.
+func (e Engine) RunWithWorkers(ctx context.Context, id string, d Definition, workers int) (*Execution, error) {
+	if workers < 1 {
+		return nil, fmt.Errorf("workers must be positive")
+	}
 	if strings.TrimSpace(id) == "" {
 		return nil, fmt.Errorf("empty execution ID")
 	}
@@ -25,7 +34,7 @@ func (e Engine) Run(ctx context.Context, id string, d Definition) (*Execution, e
 		return nil, err
 	}
 	s := newScheduler(g, d, id)
-	return s.run, e.execute(ctx, d, s, nil)
+	return s.run, e.execute(ctx, d, s, workers, nil)
 }
 
 func (e Engine) validate(d Definition) (*Graph, error) {
@@ -42,9 +51,120 @@ func (e Engine) validate(d Definition) (*Graph, error) {
 	return g, nil
 }
 
-// execute runs with the manager lock held for state transitions only.
-// A synchronous Run owns its state exclusively and needs no lock.
-func (e Engine) execute(ctx context.Context, d Definition, s *scheduler, mu *sync.RWMutex) error {
+type result struct {
+	index  int
+	status TaskStatus
+	err    error
+}
+
+func (e Engine) invoke(ctx context.Context, d Definition, i int) result {
+	task := d.Tasks[i]
+	task.DependsOn = slices.Clone(task.DependsOn)
+	if ctx.Err() != nil {
+		return result{i, TaskSkipped, nil}
+	}
+	err := e[task.Type](ctx, task)
+	if canceled := ctx.Err(); canceled != nil && (err == nil || errors.Is(err, canceled)) {
+		return result{i, TaskCanceled, canceled}
+	}
+	if err != nil {
+		return result{i, TaskFailed, err}
+	}
+	return result{i, TaskSucceeded, nil}
+}
+
+// execute has a single scheduling owner. Managed calls enter and leave with
+// the run lock held. Handler calls and waits for results never hold the lock.
+func (e Engine) execute(ctx context.Context, d Definition, s *scheduler, workers int, mu *sync.RWMutex) error {
+	s.limit = min(workers, len(d.Tasks))
+	if s.limit == 1 {
+		return e.sequential(ctx, d, s, mu)
+	}
+	poolCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	// Every job occupies one slot through result consumption. Both channels
+	// therefore have room for every outstanding job, including during drain.
+	jobs := make(chan int, s.limit)
+	results := make(chan result, s.limit)
+	var wg sync.WaitGroup
+	wg.Add(s.limit)
+	for range s.limit {
+		go func() {
+			defer wg.Done()
+			for i := range jobs {
+				results <- e.invoke(poolCtx, d, i)
+			}
+		}()
+	}
+	done := ctx.Done()
+	for s.run.Status == WorkflowRunning {
+		if s.cause == nil && ctx.Err() != nil {
+			s.stop(ctx.Err(), true)
+		}
+		// Only dispatch into free slots. Never wait for another result
+		// when both the queue and the set of running tasks are empty.
+		for s.active < s.limit && len(s.ready) > 0 && ctx.Err() == nil {
+			i, err := s.next()
+			if err != nil {
+				s.stop(err, false)
+				break
+			}
+			jobs <- i
+		}
+		if s.active == 0 {
+			// A validated DAG always has a ready or active task unless it
+			// has finished or cancellation interrupted dispatch.
+			if s.cause == nil {
+				s.stop(ctx.Err(), true)
+			}
+			break
+		}
+		if s.cause != nil {
+			cancel()
+			done = nil
+		}
+		if mu != nil {
+			mu.Unlock()
+		}
+		var r result
+		select {
+		case r = <-results:
+		case <-done:
+			if mu != nil {
+				mu.Lock()
+			}
+			continue
+		}
+		if mu != nil {
+			mu.Lock()
+		}
+		// Process queued results before refilling slots. The first observed
+		// failure stops dispatch and cancels siblings, even during this batch.
+	drain:
+		for {
+			if ctx.Err() != nil && s.cause == nil {
+				s.stop(ctx.Err(), true)
+			}
+			if s.record(r.index, r.status, r.err) != nil {
+				cancel()
+			}
+			select {
+			case r = <-results:
+			default:
+				break drain
+			}
+		}
+	}
+	// All claims have returned. Join the idle workers before publishing
+	// terminal state and releasing the manager's workflow slot.
+	close(jobs)
+	wg.Wait()
+	return s.cause
+}
+
+// Keep the single-worker path inline to preserve the caller's context and
+// avoid goroutine and channel overhead for sequential runs.
+func (e Engine) sequential(ctx context.Context, d Definition, s *scheduler, mu *sync.RWMutex) error {
 	for s.run.Status == WorkflowRunning {
 		if err := ctx.Err(); err != nil {
 			return s.stop(err, true)
@@ -56,17 +176,14 @@ func (e Engine) execute(ctx context.Context, d Definition, s *scheduler, mu *syn
 		if mu != nil {
 			mu.Unlock()
 		}
-		task := d.Tasks[i]
-		task.DependsOn = slices.Clone(task.DependsOn)
-		failure := e[task.Type](ctx, task)
+		r := e.invoke(ctx, d, i)
 		if mu != nil {
 			mu.Lock()
 		}
-		// Cancellation observed on return takes precedence over the handler result.
 		if err := ctx.Err(); err != nil {
-			return s.stop(err, true)
+			s.stop(err, true)
 		}
-		if err := s.complete(i, failure); err != nil {
+		if err := s.record(i, r.status, r.err); err != nil {
 			return err
 		}
 	}

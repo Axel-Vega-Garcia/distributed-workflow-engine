@@ -8,12 +8,14 @@ import (
 // scheduler owns a single run. Graph nodes and execution records both use
 // definition order. Only successful completion releases outgoing edges.
 type scheduler struct {
-	graph     *Graph
-	run       *Execution
-	remaining []int
-	ready     []int
-	active    int // -1 between tasks
-	succeeded int
+	graph         *Graph
+	run           *Execution
+	remaining     []int
+	ready         []int
+	active, limit int
+	cause         error
+	terminal      WorkflowStatus
+	succeeded     int
 }
 
 func newScheduler(g *Graph, d Definition, id string) *scheduler {
@@ -22,7 +24,7 @@ func newScheduler(g *Graph, d Definition, id string) *scheduler {
 	s := &scheduler{
 		graph:     g,
 		run:       &run,
-		active:    -1,
+		limit:     1,
 		remaining: make([]int, len(g.nodes)),
 		ready:     make([]int, 0, len(g.nodes)),
 	}
@@ -38,69 +40,88 @@ func newScheduler(g *Graph, d Definition, id string) *scheduler {
 }
 
 func (s *scheduler) enqueue(i int) {
+	s.run.Tasks[i].ReadyAt = time.Now()
 	s.run.Tasks[i].Status = TaskReady
 	s.ready = append(s.ready, i)
 }
 
-// next claims exactly one task until it is completed or canceled.
+// next reserves one slot. Only the scheduling owner calls next and complete.
 func (s *scheduler) next() (int, error) {
-	if s.run.Status != WorkflowRunning || s.active != -1 || len(s.ready) == 0 {
-		return -1, fmt.Errorf("cannot dispatch task: workflow %s, active index %d, ready count %d", s.run.Status, s.active, len(s.ready))
+	if s.run.Status != WorkflowRunning || s.cause != nil || s.active >= s.limit || len(s.ready) == 0 {
+		return -1, fmt.Errorf("cannot dispatch task: workflow %s, active %d, ready %d", s.run.Status, s.active, len(s.ready))
 	}
 	i := s.ready[0]
 	s.ready = s.ready[1:]
-	s.active = i
+	s.active++
 	s.run.Tasks[i].Status = TaskRunning
 	s.run.Tasks[i].StartedAt = time.Now()
 	return i, nil
 }
 
 func (s *scheduler) complete(i int, failure error) error {
-	if s.run.Status != WorkflowRunning || i < 0 || i != s.active {
-		return fmt.Errorf("cannot complete task index %d: workflow %s, active index %d", i, s.run.Status, s.active)
-	}
+	status := TaskSucceeded
 	if failure != nil {
-		return s.stop(failure, false)
+		status = TaskFailed
 	}
-	now := time.Now()
-	s.run.Tasks[i].Status = TaskSucceeded
-	s.run.Tasks[i].FinishedAt = now
-	s.active = -1
-	s.succeeded++
-	for _, id := range s.graph.nodes[i].dependents {
-		j := s.graph.index[id]
-		s.remaining[j]--
-		if s.remaining[j] == 0 {
-			s.enqueue(j)
-		}
-	}
-	if s.succeeded == len(s.run.Tasks) {
-		s.run.Status = WorkflowSucceeded
-		s.run.FinishedAt = now
-	}
-	return nil
+	return s.record(i, status, failure)
 }
 
-// stop terminates an active handler or cancels between dispatches.
+// record consumes one claim. A result arriving during shutdown still gets
+// its own outcome, but cannot release work or change the first stop cause.
+func (s *scheduler) record(i int, status TaskStatus, failure error) error {
+	if s.run.Status != WorkflowRunning || i < 0 || i >= len(s.run.Tasks) || s.run.Tasks[i].Status != TaskRunning {
+		return fmt.Errorf("cannot complete task index %d in workflow %s", i, s.run.Status)
+	}
+	t := &s.run.Tasks[i]
+	now := time.Now()
+	t.Status = status
+	t.FinishedAt = now
+	s.active--
+	if status == TaskSkipped {
+		t.StartedAt = time.Time{}
+	}
+	if failure != nil {
+		t.ErrorMessage = failure.Error()
+		if s.cause == nil {
+			s.beginStop(fmt.Errorf("task %q: %w", t.TaskID, failure), WorkflowFailed, now)
+		}
+	}
+	if status == TaskSucceeded {
+		s.succeeded++
+		if s.cause == nil {
+			for _, id := range s.graph.nodes[i].dependents {
+				j := s.graph.index[id]
+				s.remaining[j]--
+				if s.remaining[j] == 0 {
+					s.enqueue(j)
+				}
+			}
+		}
+	}
+	s.finish(now)
+	return s.cause
+}
+
+// stop requests cancellation even if the scheduler is between dispatches.
 func (s *scheduler) stop(cause error, canceled bool) error {
-	if s.run.Status != WorkflowRunning || cause == nil || (!canceled && s.active < 0) {
+	if s.run.Status != WorkflowRunning || cause == nil || s.cause != nil {
 		return fmt.Errorf("cannot stop workflow %q in state %s", s.run.ID, s.run.Status)
 	}
-	now := time.Now()
-	s.run.Status = WorkflowFailed
+	terminal := WorkflowFailed
 	if canceled {
-		s.run.Status = WorkflowCanceled
+		terminal = WorkflowCanceled
 	}
-	if s.active >= 0 {
-		t := &s.run.Tasks[s.active]
-		t.Status = TaskFailed
-		if canceled {
-			t.Status = TaskCanceled
-		}
-		t.ErrorMessage = cause.Error()
-		t.FinishedAt = now
-		cause = fmt.Errorf("task %q: %w", t.TaskID, cause)
-	}
+	now := time.Now()
+	s.beginStop(cause, terminal, now)
+	s.finish(now)
+	return cause
+}
+
+func (s *scheduler) beginStop(cause error, terminal WorkflowStatus, now time.Time) {
+	s.cause = cause
+	s.terminal = terminal
+	s.run.ErrorMessage = cause.Error()
+	s.ready = nil
 	for i := range s.run.Tasks {
 		t := &s.run.Tasks[i]
 		if t.Status == TaskPending || t.Status == TaskReady {
@@ -108,9 +129,18 @@ func (s *scheduler) stop(cause error, canceled bool) error {
 			t.FinishedAt = now
 		}
 	}
-	s.active = -1
-	s.ready = nil
-	s.run.ErrorMessage = cause.Error()
+}
+
+func (s *scheduler) finish(now time.Time) {
+	if s.active != 0 {
+		return
+	}
+	if s.cause != nil {
+		s.run.Status = s.terminal
+	} else if s.succeeded == len(s.run.Tasks) {
+		s.run.Status = WorkflowSucceeded
+	} else {
+		return
+	}
 	s.run.FinishedAt = now
-	return cause
 }

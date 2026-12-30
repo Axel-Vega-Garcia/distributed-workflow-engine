@@ -17,21 +17,21 @@ func TestServeDrainsWorkflows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	entered := make(chan struct{})
-	manager := workflow.NewManager(workflow.Engine{
+	entered := make(chan struct{}, 2)
+	manager := workflow.NewManagerWithWorkers(workflow.Engine{
 		"hold": func(ctx context.Context, _ workflow.TaskDefinition) error {
-			close(entered)
+			entered <- struct{}{}
 			<-ctx.Done()
 			return ctx.Err()
 		},
-	}, 1)
+	}, 1, 2)
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
 	done := make(chan error, 1)
 	go func() { done <- serve(ctx, listener, manager) }()
 	client := http.Client{Timeout: 5 * time.Second}
 	url := "http://" + listener.Addr().String() + "/workflows"
-	res, err := client.Post(url, "application/json", strings.NewReader(`{"id":"w","tasks":[{"id":"a","type":"hold"}]}`))
+	res, err := client.Post(url, "application/json", strings.NewReader(`{"id":"w","tasks":[{"id":"a","type":"hold"},{"id":"b","type":"hold"},{"id":"c","type":"hold"}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,10 +40,12 @@ func TestServeDrainsWorkflows(t *testing.T) {
 	if err := json.NewDecoder(res.Body).Decode(&reply); err != nil || res.StatusCode != 202 {
 		t.Fatalf("submit: %v, %s", err, res.Status)
 	}
-	select {
-	case <-entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("handler did not start")
+	for range 2 {
+		select {
+		case <-entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("parallel handlers did not start")
+		}
 	}
 	stop()
 	select {
@@ -55,7 +57,7 @@ func TestServeDrainsWorkflows(t *testing.T) {
 		t.Fatal("server failed to shut down")
 	}
 	run, ok := manager.Get(reply.ID)
-	if !ok || run.Status != workflow.WorkflowCanceled || run.Tasks[0].Status != workflow.TaskCanceled {
+	if !ok || run.Status != workflow.WorkflowCanceled || run.Tasks[0].Status != workflow.TaskCanceled || run.Tasks[1].Status != workflow.TaskCanceled || run.Tasks[2].Status != workflow.TaskSkipped {
 		t.Fatalf("server exited before cancellation: %+v", run)
 	}
 }

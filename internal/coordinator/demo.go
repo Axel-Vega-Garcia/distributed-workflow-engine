@@ -9,6 +9,7 @@ import (
 )
 
 const DefaultLimit = 4
+const DefaultWorkers = 4
 
 // DemoEngine exposes only fixed, local operations.
 func DemoEngine() workflow.Engine {

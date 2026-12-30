@@ -1,0 +1,12 @@
+{
+  "id": "parallel",
+  "name": "Four independent waits and a final merge",
+  "tasks": [
+    {"id": "start", "type": "noop"},
+    {"id": "a", "type": "work", "depends_on": ["start"]},
+    {"id": "b", "type": "work", "depends_on": ["start"]},
+    {"id": "c", "type": "work", "depends_on": ["start"]},
+    {"id": "d", "type": "work", "depends_on": ["start"]},
+    {"id": "finish", "type": "noop", "depends_on": ["a", "b", "c", "d"]}
+  ]
+}

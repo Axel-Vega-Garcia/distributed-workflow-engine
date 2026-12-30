@@ -12,7 +12,7 @@ import (
 
 // NewHandler builds standalone routes with the default demo manager.
 func NewHandler() http.Handler {
-	return Routes(workflow.NewManager(DemoEngine(), DefaultLimit))
+	return Routes(workflow.NewManagerWithWorkers(DemoEngine(), DefaultLimit, DefaultWorkers))
 }
 
 // Routes binds the API to a manager owned by the server.

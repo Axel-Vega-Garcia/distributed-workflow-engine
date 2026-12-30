@@ -12,13 +12,16 @@ repository without relying on Temporal or another workflow framework.
 
 The coordinator exposes HTTP liveness and a local workflow API. The
 `internal/workflow` manager owns admission, snapshots, and cancellation.
-Different workflows may overlap. Keep task scheduling separate from dispatch
-and run handlers sequentially within each workflow.
+Different workflows may overlap. Each run has one scheduling owner and a
+bounded local worker pool. Only the owner changes task state, releases
+dependencies, and determines the terminal outcome. Handlers must be safe
+for concurrent calls, observe cancellation and return one result per task.
+Keep the one-worker path sequential. Drain in-flight work before completion.
 
 The following responsibilities describe future milestones.
 
 - PostgreSQL will persist workflow and task state for restart recovery.
-- Workers will claim tasks and report outcomes over gRPC using Protocol
+- Distributed workers will claim tasks and report outcomes over gRPC using Protocol
   Buffers. Define retry and duplicate handling before distributing execution.
 - Docker, Kubernetes, Terraform, and AWS will support deployment. Prometheus
   and Grafana will support monitoring.
@@ -43,8 +46,8 @@ The following responsibilities describe future milestones.
   root. Record test counts and statement coverage in
   [docs/benchmarks.md](docs/benchmarks.md).
 - Test cancellation and concurrent access, run `go test -race ./...`
-  on a supported toolchain, and avoid timing
-  assumptions in tests. Add restart and duplicate-delivery tests as those
+  on a supported toolchain, and use barriers instead of timing assumptions
+  in tests. Add restart and duplicate-delivery tests as those
   behaviors become relevant.
 - Add reproducible benchmarks when performance-relevant behavior is available.
   Record actual results, workload, commands, revision, and environment in
