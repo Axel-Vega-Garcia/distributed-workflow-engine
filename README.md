@@ -6,9 +6,21 @@ when a worker crashes, a request times out, or a coordinator restarts.
 We will implement the scheduler and execution engine ourselves.
 
 **Current milestone:** The coordinator serves a single HTTP liveness endpoint.
-The [workflow package](internal/workflow/workflow.go) can create independent
-pending executions from a reusable definition. Scheduling, running tasks,
-and persistence are still planned.
+The workflow package supports independent pending executions and
+[dependency graph validation](internal/workflow/graph.go). Scheduling,
+running tasks, and persistence are still planned.
+
+Call `workflow.NewGraph(def)` to validate a definition before using it.
+An invalid definition returns a nil graph and an error. A valid graph exposes
+`Roots`, `Dependencies`, `Dependents`, and `TopologicalOrder` as task IDs.
+Each query returns a copy. The two neighbor queries also report whether
+the task exists. Creating pending execution records is a separate operation.
+
+Kahn's algorithm processes a FIFO queue of tasks with no remaining prerequisites.
+Roots and dependents enter the queue in declaration order when they become
+eligible. If the queue drains early, a cycle blocks the remaining tasks.
+Building and validating the graph takes expected O(V + E) time and O(V + E)
+space for V tasks and E dependency declarations.
 
 ## Run locally
 
@@ -58,8 +70,10 @@ See [measurements](docs/benchmarks.md) for test counts, coverage, and planned be
 | Milestone | What to demonstrate |
 | --- | --- |
 | 1. Coordinator | Run locally, serve a health check, and verify the HTTP contract in CI. |
-| 2a. Workflow models (current) | Create independent workflow and task execution records from a definition. |
-| 2b. In-memory execution | Validate dependencies, then build a scheduler and executor that run a small workflow in dependency order. |
+| 2a. Workflow models | Create independent workflow and task execution records from a definition. |
+| 2b. Dependency graph (current) | Validate dependencies, detect cycles, and produce a deterministic topological order. |
+| 2c. In-memory scheduling | Track remaining prerequisites per run and make tasks ready as their dependencies succeed. |
+| 2d. Local execution | Run a small workflow in dependency order and report failures. |
 | 3. Durability | Persist transitions in PostgreSQL and test recovery after a coordinator restart. |
 | 4. Distributed workers | Define a gRPC API with Protocol Buffers. Test concurrent task claims, worker failures, retries, and duplicate completions. |
 | 5. Operations | Package services with Docker, expose Prometheus metrics, and build Grafana dashboards. |

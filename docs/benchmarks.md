@@ -1,6 +1,6 @@
 # Measurements
 
-## Verified test results
+## Milestone 2a test results
 
 Measured on 2026-12-30 with the workflow models in the working tree based
 on `257a2a3`. Go 1.27.5, Windows 10.0 build 26300, amd64, 14 logical
@@ -31,10 +31,59 @@ Count each passing top-level test once, excluding subtests and package events.
 Use the combined profile for the repository total. Append a dated result
 for each milestone with the revision, environment, and checks run.
 
+## Milestone 2b tests and graph benchmarks
+
+Measured 2026-12-30 in the working tree based on `b688373`. Go 1.27.5,
+Windows build 26300, amd64, Intel Core Ultra 7 155U, 14 logical processors.
+Formatting, vet, and tests passed. The uncached coverage run above counted
+8 passing top-level tests (5 workflow, 3 coordinator) plus 15 passing
+table-driven subtests. Statement coverage was 70/73 (95.9%) overall,
+65/65 in workflow, 5/5 in the coordinator package and 0/3 in coordinator startup.
+
+Run from the repository root in PowerShell:
+
+```powershell
+go test ./internal/workflow -run '^$' -bench '^BenchmarkGraph$' -benchmem -benchtime 1s -count 1
+```
+
+The [benchmark](../internal/workflow/graph_benchmark_test.go) generates
+decimal task IDs starting at zero. Each task i after the root depends on
+i − 1 in a chain or floor((i − 1) / 2) in a binary tree. Both have V − 1
+edges. Generation and setup run outside the measured loops.
+
+- Build indexes IDs, checks individual declarations and builds both adjacency lists.
+- Validate measures the complete NewGraph call, including Build and the cycle check via Sort.
+- Sort reruns Kahn's algorithm on a prebuilt graph, including fresh counts and output.
+
+Each row is one serial Go benchmark with a one-second target, averaged over
+its iterations. The operations overlap, so their times should not be summed.
+Bytes represent cumulative allocations per operation, not peak memory.
+
+| Shape | Tasks | Edges | Operation | ns/op | B/op | allocs/op |
+| --- | ---: | ---: | --- | ---: | ---: | ---: |
+| Linear | 100 | 99 | Build | 8165 | 13336 | 205 |
+| Linear | 100 | 99 | Validate | 10816 | 16024 | 207 |
+| Linear | 100 | 99 | Sort | 2215 | 2688 | 2 |
+| Linear | 1000 | 999 | Build | 88140 | 152256 | 2007 |
+| Linear | 1000 | 999 | Validate | 121391 | 176832 | 2009 |
+| Linear | 1000 | 999 | Sort | 27415 | 24576 | 2 |
+| Linear | 10000 | 9999 | Build | 1180104 | 1404145 | 20035 |
+| Linear | 10000 | 9999 | Validate | 1455794 | 1649904 | 20037 |
+| Linear | 10000 | 9999 | Sort | 340868 | 245760 | 2 |
+| Branching | 100 | 99 | Build | 9726 | 14120 | 205 |
+| Branching | 100 | 99 | Validate | 12757 | 16808 | 207 |
+| Branching | 100 | 99 | Sort | 2211 | 2688 | 2 |
+| Branching | 1000 | 999 | Build | 92425 | 160240 | 2007 |
+| Branching | 1000 | 999 | Validate | 116797 | 184816 | 2009 |
+| Branching | 1000 | 999 | Sort | 24367 | 24576 | 2 |
+| Branching | 10000 | 9999 | Build | 1052339 | 1484128 | 20035 |
+| Branching | 10000 | 9999 | Validate | 1453912 | 1729888 | 20037 |
+| Branching | 10000 | 9999 | Sort | 305488 | 245760 | 2 |
+
 ## Future performance and reliability measurements
 
-No performance or reliability results are available yet. Creating pending
-records alone cannot measure scheduling or execution.
+The graph benchmarks cover in-memory algorithms only. End-to-end scheduling,
+execution throughput, and recovery remain unmeasured.
 
 | Metric | How to measure once the behavior exists |
 | --- | --- |
