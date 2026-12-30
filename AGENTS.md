@@ -10,25 +10,29 @@ repository without relying on Temporal or another workflow framework.
 
 ## Scope and planned architecture
 
-The coordinator exposes HTTP liveness and a local workflow API. The
+The coordinator exposes HTTP liveness and a workflow API. The
 `internal/workflow` manager owns admission, snapshots, and cancellation.
 Different workflows may overlap. Each run has one scheduling owner and a
 bounded local worker pool. Only the owner changes task state, releases
 dependencies, and determines the terminal outcome. Handlers must be safe
 for concurrent calls, observe cancellation and return one result per task.
 Keep the one-worker path sequential. Drain in-flight work before completion.
+Local mode is the default. Distributed mode uses the same scheduler with
+the session registry in `internal/remote` and a separate `cmd/worker` process.
+Keep transport messages in `api/worker/v1` and domain types in `internal/workflow`.
+Regenerate both Go bindings with `scripts/generate.ps1` after contract changes.
+Never reassign an uncertain task without an explicit recovery policy.
 
 The following responsibilities describe future milestones.
 
 - PostgreSQL will persist workflow and task state for restart recovery.
-- Distributed workers will claim tasks and report outcomes over gRPC using Protocol
-  Buffers. Define retry and duplicate handling before distributing execution.
+- Durable leases, fencing and idempotency will govern retries and recovery.
 - Docker, Kubernetes, Terraform, and AWS will support deployment. Prometheus
   and Grafana will support monitoring.
 
 ## Development conventions
 
-- Keep executable startup and configuration in `cmd/coordinator`. Keep
+- Keep executable startup and configuration in `cmd/coordinator` and `cmd/worker`. Keep
   implementation code in `internal` and tests alongside the code they exercise.
 - Prefer idiomatic Go, the standard library, and small packages. Add dependencies
   and interfaces when a concrete requirement justifies them.
@@ -47,8 +51,8 @@ The following responsibilities describe future milestones.
   [docs/benchmarks.md](docs/benchmarks.md).
 - Test cancellation and concurrent access, run `go test -race ./...`
   on a supported toolchain, and use barriers instead of timing assumptions
-  in tests. Add restart and duplicate-delivery tests as those
-  behaviors become relevant.
+  in tests. Preserve stream integration tests and verify protocol changes
+  with independent localhost processes using `python scripts/distributed.py --demo`.
 - Add reproducible benchmarks when performance-relevant behavior is available.
   Record actual results, workload, commands, revision, and environment in
   the same document. Never invent metrics or claim performance or reliability

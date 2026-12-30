@@ -43,6 +43,9 @@ func (e Engine) validate(d Definition) (*Graph, error) {
 		return nil, err
 	}
 	for _, task := range d.Tasks {
+		if task.DurationMS > 5000 || (task.DurationMS != 0 && task.Type != "work") {
+			return nil, fmt.Errorf("task %q: duration_ms is only supported for work and cannot exceed 5000", task.ID)
+		}
 		if e[task.Type] == nil {
 			return nil, fmt.Errorf("task %q: no handler for type %q", task.ID, task.Type)
 		}
@@ -52,32 +55,33 @@ func (e Engine) validate(d Definition) (*Graph, error) {
 }
 
 type result struct {
-	index  int
-	status TaskStatus
-	err    error
+	index    int
+	status   TaskStatus
+	err      error
+	progress *Assignment
 }
 
 func (e Engine) invoke(ctx context.Context, d Definition, i int) result {
 	task := d.Tasks[i]
 	task.DependsOn = slices.Clone(task.DependsOn)
 	if ctx.Err() != nil {
-		return result{i, TaskSkipped, nil}
+		return result{index: i, status: TaskSkipped}
 	}
 	err := e[task.Type](ctx, task)
 	if canceled := ctx.Err(); canceled != nil && (err == nil || errors.Is(err, canceled)) {
-		return result{i, TaskCanceled, canceled}
+		return result{index: i, status: TaskCanceled, err: canceled}
 	}
 	if err != nil {
-		return result{i, TaskFailed, err}
+		return result{index: i, status: TaskFailed, err: err}
 	}
-	return result{i, TaskSucceeded, nil}
+	return result{index: i, status: TaskSucceeded}
 }
 
 // execute has a single scheduling owner. Managed calls enter and leave with
 // the run lock held. Handler calls and waits for results never hold the lock.
 func (e Engine) execute(ctx context.Context, d Definition, s *scheduler, workers int, mu *sync.RWMutex) error {
 	s.limit = min(workers, len(d.Tasks))
-	if s.limit == 1 {
+	if s.limit == 1 && s.dispatcher == nil {
 		return e.sequential(ctx, d, s, mu)
 	}
 	poolCtx, cancel := context.WithCancel(ctx)
@@ -85,14 +89,22 @@ func (e Engine) execute(ctx context.Context, d Definition, s *scheduler, workers
 	// Every job occupies one slot through result consumption. Both channels
 	// therefore have room for every outstanding job, including during drain.
 	jobs := make(chan int, s.limit)
-	results := make(chan result, s.limit)
+	eventsPerClaim := 1
+	if s.dispatcher != nil {
+		eventsPerClaim = 3 // assigned, started, terminal
+	}
+	results := make(chan result, eventsPerClaim*s.limit)
 	var wg sync.WaitGroup
 	wg.Add(s.limit)
 	for range s.limit {
 		go func() {
 			defer wg.Done()
 			for i := range jobs {
-				results <- e.invoke(poolCtx, d, i)
+				if s.dispatcher == nil {
+					results <- e.invoke(poolCtx, d, i)
+				} else {
+					results <- dispatch(poolCtx, s.dispatcher, s.run.ID, d.Tasks[i], i, results)
+				}
 			}
 		}()
 	}
@@ -145,7 +157,9 @@ func (e Engine) execute(ctx context.Context, d Definition, s *scheduler, workers
 			if ctx.Err() != nil && s.cause == nil {
 				s.stop(ctx.Err(), true)
 			}
-			if s.record(r.index, r.status, r.err) != nil {
+			if r.progress != nil {
+				s.progress(r.index, *r.progress)
+			} else if s.record(r.index, r.status, r.err) != nil {
 				cancel()
 			}
 			select {

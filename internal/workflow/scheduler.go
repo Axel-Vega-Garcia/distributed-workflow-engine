@@ -8,6 +8,7 @@ import (
 // scheduler owns a single run. Graph nodes and execution records both use
 // definition order. Only successful completion releases outgoing edges.
 type scheduler struct {
+	dispatcher    Dispatcher
 	graph         *Graph
 	run           *Execution
 	remaining     []int
@@ -53,8 +54,12 @@ func (s *scheduler) next() (int, error) {
 	i := s.ready[0]
 	s.ready = s.ready[1:]
 	s.active++
-	s.run.Tasks[i].Status = TaskRunning
-	s.run.Tasks[i].StartedAt = time.Now()
+	if s.dispatcher != nil {
+		s.run.Tasks[i].Status = TaskWaiting
+	} else {
+		s.run.Tasks[i].Status = TaskRunning
+		s.run.Tasks[i].StartedAt = time.Now()
+	}
 	return i, nil
 }
 
@@ -69,10 +74,13 @@ func (s *scheduler) complete(i int, failure error) error {
 // record consumes one claim. A result arriving during shutdown still gets
 // its own outcome, but cannot release work or change the first stop cause.
 func (s *scheduler) record(i int, status TaskStatus, failure error) error {
-	if s.run.Status != WorkflowRunning || i < 0 || i >= len(s.run.Tasks) || s.run.Tasks[i].Status != TaskRunning {
+	if s.run.Status != WorkflowRunning || i < 0 || i >= len(s.run.Tasks) {
 		return fmt.Errorf("cannot complete task index %d in workflow %s", i, s.run.Status)
 	}
 	t := &s.run.Tasks[i]
+	if t.Status != TaskRunning && t.Status != TaskWaiting && t.Status != TaskAssigned {
+		return fmt.Errorf("task %q is not in flight", t.TaskID)
+	}
 	now := time.Now()
 	t.Status = status
 	t.FinishedAt = now

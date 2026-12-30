@@ -12,10 +12,11 @@ type Definition struct {
 
 // TaskDefinition identifies dependencies by task ID within the same definition.
 type TaskDefinition struct {
-	ID        string   `json:"id"`
-	Name      string   `json:"name"`
-	Type      string   `json:"type"`
-	DependsOn []string `json:"depends_on"`
+	ID         string   `json:"id"`
+	Name       string   `json:"name"`
+	Type       string   `json:"type"`
+	DependsOn  []string `json:"depends_on"`
+	DurationMS uint32   `json:"duration_ms,omitempty"`
 }
 
 type TaskStatus string
@@ -23,6 +24,9 @@ type TaskStatus string
 const (
 	TaskPending   TaskStatus = "pending"
 	TaskReady     TaskStatus = "ready"
+	TaskWaiting   TaskStatus = "waiting"
+	TaskAssigned  TaskStatus = "assigned"
+	TaskLost      TaskStatus = "lost"
 	TaskRunning   TaskStatus = "running"
 	TaskSucceeded TaskStatus = "succeeded"
 	TaskFailed    TaskStatus = "failed"
@@ -57,6 +61,9 @@ type Execution struct {
 type TaskExecution struct {
 	WorkflowExecutionID string     `json:"workflow_execution_id"`
 	TaskID              string     `json:"task_id"`
+	WorkerID            string     `json:"worker_id,omitempty"`
+	AssignmentID        string     `json:"assignment_id,omitempty"`
+	AssignedAt          time.Time  `json:"assigned_at,omitzero"`
 	Status              TaskStatus `json:"status"`
 	ReadyAt             time.Time  `json:"ready_at"`
 	CreatedAt           time.Time  `json:"created_at"`

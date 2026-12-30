@@ -3,16 +3,138 @@
 The goal is to build a durable workflow engine in Go, inspired by Temporal.
 The central engineering question is how a workflow can keep making progress
 when a worker crashes, a request times out, or a coordinator restarts.
-We implement the scheduler and execution engine in Go using the standard library.
+We implement the scheduler and execution engine in Go. The distributed mode
+uses gRPC and Protocol Buffers to reach independent worker processes.
 
 The coordinator accepts workflows over HTTP, runs them in memory, and
 exposes live status and cancellation. By default, four workflows can run
-at once with four task workers each. Both limits are configurable.
+at once with four task slots each. Both limits are configurable. Use Go 1.24+
+for either mode. Local mode is the default and requires no worker processes.
 
-## Windows demo
+## Distributed Windows demo
+
+Open four PowerShell terminals in VS Code at the repository root. Stop any
+existing coordinator first. The checked-in Go bindings allow a normal build
+without installing a protocol compiler.
+
+Start the coordinator in terminal 1.
+
+```powershell
+go run ./cmd/coordinator -mode distributed -grpc-addr 127.0.0.1:9090 -workers 4 -max-workflows 4 -worker-wait 15s
+```
+
+Start the first worker in terminal 2.
+
+```powershell
+go run ./cmd/worker -id alpha -capacity 2 -types noop,work,fail -grpc-addr 127.0.0.1:9090
+```
+
+Start the second worker in terminal 3. Each connected worker must have a
+distinct ID. Each advertises 1–256 execution slots and a subset of the
+built-in handlers. Omitting `-types` enables all three.
+
+```powershell
+go run ./cmd/worker -id beta -capacity 2 -grpc-addr 127.0.0.1:9090
+```
+
+In terminal 4, confirm both workers are connected and submit the fork/join demo.
+
+```powershell
+$base = 'http://127.0.0.1:8080'
+function Start-WorkerDemo {
+    $run = Invoke-RestMethod -Method Post -Uri "$base/workflows" -ContentType 'application/json' -InFile '.\examples\parallel.json'
+    "$base/workflows/$($run.id)"
+}
+(Invoke-RestMethod "$base/workers").workers | Format-Table id, capacity, task_types
+$url = Start-WorkerDemo
+do {
+    $state = Invoke-RestMethod $url
+    $state.tasks | Format-Table task_id, status, worker_id, assignment_id
+    (Invoke-RestMethod "$base/workers").workers | ConvertTo-Json -Depth 5
+    if ($state.status -eq 'running') { Start-Sleep -Milliseconds 500 }
+} while ($state.status -eq 'running')
+```
+
+To demonstrate disconnection, run `$url = Start-WorkerDemo` again. Press
+Ctrl+C in terminal 2 **while its five-second waits are running**. Inspect
+the result in terminal 4.
+
+```powershell
+(Invoke-RestMethod $url).tasks | Format-Table task_id, status, worker_id, error_message
+(Invoke-RestMethod "$base/workers").workers
+```
+
+Expect unconfirmed assignments on the disconnected worker to become
+`lost`, outstanding siblings to receive cancellation, and the merge to
+be skipped. If the tasks already finished, restart the worker and repeat.
+Restarting a worker creates a new session and does not replay old work.
+For a repeatable process test with its own coordinator and two workers,
+stop all three terminals' processes and run `python scripts/distributed.py --demo`.
+This stops one of its own worker processes during the second run.
+
+### Coordination and failure policy
+
+- The coordinator owns the DAG, per-run task states and HTTP snapshots.
+  In distributed mode its bounded pool reserves up to `-workers` tasks per
+  run, including tasks waiting for capacity. Local handlers are never used
+  as a fallback. Across runs the upper bound on simultaneous remote work is
+  the smaller of `max-workflows × workers` and total compatible worker capacity.
+- The [v1 protocol](api/worker/v1/worker.proto) uses one bidirectional
+  stream per session. Workers report capabilities, starts and outcomes.
+  The coordinator can send assignments and cancellations immediately over
+  the same connection. No polling or worker-side listening port is required.
+- The [registry](internal/remote/registry.go) reserves slots atomically in
+  round-robin connection order, skipping incompatible or full workers.
+  Capacity changes wake waiters. The default wait is 15 seconds per claim.
+  A timeout fails the task without a start timestamp. Waiting consumes a
+  run slot and can delay other ready tasks. There is no strict waiter fairness.
+- Remote tasks progress through `waiting`, `assigned` and `running`. The
+  coordinator records `assigned_at` on reservation and `started_at` on the
+  worker's start acknowledgment. The [worker](internal/remote/worker.go)
+  acknowledges before handing the task to its bounded handler pool.
+  Session, assignment, execution and task IDs must all match. Missing starts,
+  stale messages and duplicate results cannot release capacity.
+- Stream loss removes that session. Unconfirmed assignments become `lost`
+  even without a start acknowledgment. The first such failure fails the run
+  unless another failure or cancellation already won. A confirmation timeout
+  of 30 seconds, or two seconds after a cancellation request, evicts the
+  entire session and can affect other workflows sharing that worker.
+  Cancellation cannot undo completed effects. No retries, heartbeats,
+  durable leases, fencing, exactly-once guarantee or crash recovery exist.
+- Ctrl+C on the coordinator cancels active workflows and keeps gRPC available
+  while draining, subject to the five-second shutdown deadline. HTTP and
+  gRPC use loopback only. The transport is **unauthenticated and unencrypted**
+  for development. Do not expose it externally. TLS, authentication and
+  deployment hardening remain future work.
+
+### Generate bindings and reproduce benchmarks
+
+The Go modules pin gRPC v1.79.3 for streaming and protobuf v1.36.11 for
+serialization. The remaining modules support these runtimes transitively.
+On Windows x64, the generation script downloads and verifies protoc 33.5,
+installs protoc-gen-go v1.36.11 and protoc-gen-go-grpc v1.6.1 in a temporary
+tool directory, and regenerates both bindings from the repository root.
+
+```powershell
+.\scripts\generate.ps1
+go mod verify
+go test -race ./...
+```
+
+For the independent-process comparison, stop the demo first. Use Python
+3.11+ with its standard library. The script builds temporary binaries,
+uses ports 8080 and 9090, and stops only the processes it started.
+
+```powershell
+python scripts/distributed.py --repetitions 11
+```
+
+See [measurements](docs/benchmarks.md) for timings and limitations.
+
+## Local Windows demo
 
 Open two PowerShell terminals in VS Code at the repository root. Use Go
-1.22 or newer. In the first terminal, start the localhost-only coordinator.
+1.24 or newer. In the first terminal, start the localhost-only coordinator.
 
 ```powershell
 go run ./cmd/coordinator -max-workflows 4 -workers 1
@@ -87,12 +209,14 @@ cancellation share a five-second deadline. All history is lost on exit.
 | `GET /healthz` | 200 with plain text `ok` |
 | `POST /workflows` | 202 with a server-generated `id` and a `Location` header |
 | `GET /workflows` | 200 with an `executions` array of summaries in submission order |
+| `GET /workers` | Distributed mode only. Returns worker IDs, sessions, types, capacities and current assignments. |
 | `GET /workflows/{id}` | 200 with an execution snapshot and its `tasks` |
 | `POST /workflows/{id}/cancel` | 202 with the `id` once cancellation is requested. Send an empty body. |
 
 Submit one JSON definition with an `id` and nonempty `tasks`. Each task
 needs an `id` and `type`. Use `depends_on` for prerequisite IDs and optional
-`name` fields for readability. The URL uses the returned execution ID.
+`name` fields for readability. For `work`, optional `duration_ms` accepts
+1–5000 milliseconds. Zero or omission selects five seconds. The URL uses the returned execution ID.
 Timestamps are RFC 3339. A zero timestamp (year 0001) indicates an event
 that has not occurred. Failures include `error_message`.
 
@@ -215,9 +339,9 @@ latency measurement limitations, and the longer CPU comparison.
 | 2c. In-memory scheduling | Track remaining prerequisites per run and make tasks ready as their dependencies succeed. |
 | 2d. Local execution | Run handlers sequentially with fail-fast errors and cooperative cancellation. |
 | 2e. Execution management | Submit, inspect, and cancel concurrent workflows through a local HTTP API. |
-| 2f. Bounded task concurrency (current) | Dispatch independent tasks to local workers and drain outstanding work on failure. |
-| 3. Durability | Persist transitions in PostgreSQL and test recovery after a coordinator restart. |
-| 4. Distributed workers | Define a gRPC API with Protocol Buffers. Test concurrent task claims, worker failures, retries, and duplicate completions. |
+| 2f. Bounded task concurrency | Dispatch independent tasks to local workers and drain outstanding work on failure. |
+| 3. Distributed workers (current) | Coordinate independent worker sessions over gRPC and detect lost assignments. |
+| 4. Durability and recovery | Persist transitions in PostgreSQL and establish lease, fencing and idempotency semantics before retrying uncertain work. |
 | 5. Operations | Package services with Docker, expose Prometheus metrics, and build Grafana dashboards. |
 | 6. Cloud deployment | Provision AWS infrastructure with Terraform and run the services on Kubernetes. |
 

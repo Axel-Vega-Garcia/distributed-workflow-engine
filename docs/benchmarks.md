@@ -271,9 +271,118 @@ As a separate manual check, the compiled localhost coordinator ran
 and four took 5.000 seconds by server timestamps. Polling every 250 ms
 observed peaks of one and four running tasks respectively. Both runs succeeded.
 
+## Milestone 3 — independent worker processes over gRPC
+
+Measured 2026-12-30 in the working tree based on `8e47743`. Go 1.27.5,
+Windows build 26300, amd64, Intel Core Ultra 7 155U, 14 logical processors,
+Python 3.12.12. All processes ran on **one physical machine** over loopback.
+The integration tests run gRPC sessions inside a test process. The following
+measurements launch separate compiled coordinator and worker executables.
+
+### Verification
+
+Formatting, vet, `go test ./...`, module verification and binding regeneration
+passed. An uncached run counted 34 passing top-level tests (2 coordinator
+command, 7 coordinator API, 8 remote and 17 workflow) and 43 passing subtests.
+Default package coverage was 608/944 statements (64.4%), including 183
+generated statements receiving no package-local coverage. Cross-package
+instrumentation counted code exercised by other packages and gave 79.9%.
+The worker executable was also exercised outside coverage instrumentation.
+
+```powershell
+go test -race -count=1 ./...
+go test -race -count=10 -run 'Test(DistributedShutdown|Remote|Registration|CapacityTimeout|Pool|ParallelHTTP|ConcurrentWorkflows|ServeDrains|ShutdownBounds|ManagerOwns)' ./...
+go test -count=1 '-coverpkg=./...' '-coverprofile=coverage.out' ./...
+go tool cover '-func=coverage.out'
+```
+
+Both race commands passed. The process demo completed the six-task fork/join
+with two workers holding two assignments each. Killing one worker while four
+tasks were running in a second workflow produced two lost tasks, two canceled
+siblings and a skipped merge. The root remained succeeded and the run failed.
+
+### Reproduction and timing
+
+From repository root with ports 8080 and 9090 free, run
+
+```powershell
+python scripts/distributed.py --demo
+python scripts/distributed.py --repetitions 11
+```
+
+The [harness](../scripts/distributed.py) builds the commands once, starts a
+fresh coordinator per configuration, waits for registration, and warms each
+workload once before eleven measured runs. One workflow is submitted at a
+time with `-max-workflows 1`. All tasks are independent. The coordinator's
+`-workers` bound equals the slots column. Local runs use no worker processes.
+The remote scaling series holds capacity at one per process. One process
+with eight slots is an additional equal-capacity comparison.
+
+Client time is the median from just before the submission POST through
+receipt and JSON decoding of the terminal GET. Each request uses a fresh
+HTTP connection. The client requests a 1 ms sleep between unfinished polls.
+The range shows min–max. Server time is the median difference between the
+coordinator's workflow start and finish timestamps. It includes scheduling
+and handler work but excludes submission validation and final polling delay.
+Throughput divides task count by median client seconds. Speedup divides the
+one-slot client median by the current median within each series. Efficiency
+divides speedup by local slots or remote process count.
+
+P50 and P95 use nearest ranks over pooled task timestamps from all eleven
+runs. They span readiness to dispatch locally, or readiness to coordinator
+receipt and processing of the worker start acknowledgment remotely. The
+remote interval includes waiting for a slot and the assignment round trip.
+There is no cross-process clock subtraction. A dagger marks a recorded zero
+below the observed clock resolution.
+
+#### 64 no-op tasks
+
+| Processes × capacity | Slots | Client ms | Client range ms | Server ms | Tasks/s | P50 ms | P95 ms | Speedup | Efficiency |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| local | 1 | 16.71 | 3.45–35.81 | † | 3830.2 | † | † | 1.00× | 100.0% |
+| local | 2 | 15.10 | 2.30–32.34 | † | 4238.0 | † | 0.60 | 1.11× | 55.3% |
+| local | 4 | 5.53 | 2.67–42.97 | † | 11577.2 | † | † | 3.02× | 75.6% |
+| local | 8 | 15.03 | 3.17–30.75 | † | 4257.5 | † | 0.53 | 1.11× | 13.9% |
+| 1 × 1 | 1 | 42.41 | 26.97–107.84 | 25.60 | 1509.0 | 12.40 | 39.65 | 1.00× | 100.0% |
+| 2 × 1 | 2 | 19.31 | 9.76–53.10 | 7.56 | 3313.9 | 4.33 | 16.00 | 2.20× | 109.8% |
+| 4 × 1 | 4 | 12.64 | 7.26–37.42 | 4.99 | 5065.0 | 2.77 | 5.52 | 3.36× | 83.9% |
+| 8 × 1 | 8 | 23.19 | 7.46–54.47 | 4.05 | 2759.4 | 2.76 | 5.84 | 1.83× | 22.9% |
+| 1 × 8 | 8 | 7.39 | 6.26–24.06 | 3.23 | 8655.0 | 1.66 | 3.24 | — | — |
+
+#### 16 simulated waits of 20 ms each
+
+| Processes × capacity | Slots | Client ms | Client range ms | Server ms | Tasks/s | P50 ms | P95 ms | Speedup | Efficiency |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| local | 1 | 341.94 | 330.72–369.02 | 325.84 | 46.8 | 142.81 | 304.77 | 1.00× | 100.0% |
+| local | 2 | 181.07 | 165.12–187.59 | 163.10 | 88.4 | 61.44 | 142.94 | 1.89× | 94.4% |
+| local | 4 | 99.81 | 83.99–117.55 | 81.76 | 160.3 | 21.13 | 61.90 | 3.43× | 85.6% |
+| local | 8 | 58.29 | 42.88–70.20 | 40.71 | 274.5 | † | 20.58 | 5.87× | 73.3% |
+| 1 × 1 | 1 | 348.34 | 336.03–357.88 | 334.91 | 45.9 | 157.67 | 313.16 | 1.00× | 100.0% |
+| 2 × 1 | 2 | 183.45 | 170.99–190.20 | 166.46 | 87.2 | 75.78 | 146.16 | 1.90× | 94.9% |
+| 4 × 1 | 4 | 99.06 | 86.48–121.18 | 83.33 | 161.5 | 23.89 | 64.75 | 3.52× | 87.9% |
+| 8 × 1 | 8 | 60.37 | 44.06–68.93 | 42.44 | 265.0 | 1.67 | 22.41 | 5.77× | 72.1% |
+| 1 × 8 | 8 | 63.17 | 46.16–76.39 | 42.27 | 253.3 | 2.37 | 22.40 | — | — |
+
+### Interpretation
+
+At one slot, 64 remote no-ops added 25.70 ms to the client median compared
+with local execution. This measures the combined remote path, including
+serialization, scheduling, worker logging, transport and polling. It cannot
+isolate wire time. For the wait workload at eight slots, the coordinator
+recorded 40.71 ms locally, 42.27 ms with one eight-slot worker, and 42.44 ms
+with eight single-slot workers. The median server difference between local
+and eight processes was about 1.73 ms per workflow.
+
+Short no-op runs varied substantially. Eight processes had a lower median
+server duration than four but a higher median client duration. Polling,
+Windows timer granularity and scheduling noise can overwhelm this difference.
+Efficiency above 100% in a short trial does not establish superlinear scaling.
+No hardware isolation, network delay injection or multi-host measurement
+was performed. The data supports no claim about production capacity.
+
 ## Future performance and reliability measurements
 
-Distributed throughput, application workload latency and recovery remain unmeasured.
+Multi-machine throughput, application workload latency and recovery remain unmeasured.
 
 | Metric | How to measure once the behavior exists |
 | --- | --- |

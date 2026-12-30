@@ -90,6 +90,7 @@ func TestWorkflowErrors(t *testing.T) {
 		code                     int
 	}{
 		{"malformed", "POST", "/workflows", "{", 400},
+		{"excessive work duration", "POST", "/workflows", `{"id":"w","tasks":[{"id":"a","type":"work","duration_ms":5001}]}`, 422},
 		{"trailing", "POST", "/workflows", "{} {}", 400},
 		{"unknown field", "POST", "/workflows", `{"command":"ignored"}`, 400},
 		{"oversize", "POST", "/workflows", strings.Repeat(" ", maxBody+1), 413},

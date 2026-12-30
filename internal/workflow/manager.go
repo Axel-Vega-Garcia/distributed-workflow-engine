@@ -42,6 +42,7 @@ func (r *managedRun) requestCancel() error {
 type Manager struct {
 	mu             sync.RWMutex
 	engine         Engine
+	dispatcher     Dispatcher
 	records        map[string]*managedRun
 	order          []*managedRun
 	active         map[string]*managedRun
@@ -52,6 +53,17 @@ type Manager struct {
 
 func NewManager(engine Engine, limit int) *Manager {
 	return NewManagerWithWorkers(engine, limit, 1)
+}
+
+// NewDistributedManager uses the handler registry as the allowed type list.
+// It never runs handlers locally or falls back after a remote failure.
+func NewDistributedManager(engine Engine, limit, workers int, dispatcher Dispatcher) *Manager {
+	if dispatcher == nil {
+		panic("missing dispatcher")
+	}
+	m := NewManagerWithWorkers(engine, limit, workers)
+	m.dispatcher = dispatcher
+	return m
 }
 
 // NewManagerWithWorkers bounds workflows and per-workflow handlers separately.
@@ -98,6 +110,7 @@ func (m *Manager) Start(d Definition) (string, error) {
 		return "", ErrID
 	}
 	s := newScheduler(g, d, id)
+	s.dispatcher = m.dispatcher
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &managedRun{run: s.run, cancel: cancel}
 	m.records[id] = r

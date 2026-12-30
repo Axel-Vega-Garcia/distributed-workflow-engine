@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 
+	"github.com/Axel-Vega-Garcia/distributed-workflow-engine/internal/remote"
 	"github.com/Axel-Vega-Garcia/distributed-workflow-engine/internal/workflow"
 )
 
@@ -17,7 +18,16 @@ func NewHandler() http.Handler {
 
 // Routes binds the API to a manager owned by the server.
 func Routes(m *workflow.Manager) http.Handler {
+	return RoutesWithWorkers(m, nil)
+}
+
+func RoutesWithWorkers(m *workflow.Manager, registry *remote.Registry) http.Handler {
 	mux := http.NewServeMux()
+	if registry != nil {
+		mux.HandleFunc("GET /workers", func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, 200, map[string]any{"workers": registry.Workers()})
+		})
+	}
 	mux.HandleFunc("GET /healthz", healthz)
 	mux.HandleFunc("POST /workflows", func(w http.ResponseWriter, r *http.Request) {
 		body, ok := readBody(w, r)

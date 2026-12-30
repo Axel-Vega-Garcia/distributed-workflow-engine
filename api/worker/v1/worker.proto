@@ -1,0 +1,60 @@
+syntax = "proto3";
+
+package workflow.worker.v1;
+
+option go_package = "github.com/Axel-Vega-Garcia/distributed-workflow-engine/api/worker/v1;workerv1";
+
+// One stream is one session. Register must be first. Stream closure removes
+// the session and makes all unconfirmed assignments uncertain.
+service WorkerService {
+  rpc Connect(stream WorkerEvent) returns (stream CoordinatorEvent);
+}
+
+message WorkerEvent {
+  oneof event {
+    Register register = 1;
+    AssignmentKey started = 2;
+    Completion completed = 3;
+  }
+}
+
+message CoordinatorEvent {
+  oneof event {
+    string session_id = 1;
+    Assignment assign = 2;
+    AssignmentKey cancel = 3;
+  }
+}
+
+message Register {
+  string worker_id = 1;
+  repeated string task_types = 2;
+  uint32 capacity = 3;
+}
+
+// Echo the entire key on start and completion.
+message AssignmentKey {
+  string session_id = 1;
+  string assignment_id = 2;
+  string execution_id = 3;
+  string task_id = 4;
+}
+
+message Assignment {
+  AssignmentKey key = 1;
+  string task_type = 2;
+  string name = 3;
+  uint32 duration_ms = 4;
+}
+
+message Completion {
+  AssignmentKey key = 1;
+  enum Outcome {
+    OUTCOME_UNSPECIFIED = 0;
+    SUCCEEDED = 1;
+    FAILED = 2;
+    CANCELED = 3;
+  }
+  Outcome outcome = 2;
+  string error = 3;
+}

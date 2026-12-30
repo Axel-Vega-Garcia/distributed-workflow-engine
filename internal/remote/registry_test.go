@@ -1,0 +1,116 @@
+package remote
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	pb "github.com/Axel-Vega-Garcia/distributed-workflow-engine/api/worker/v1"
+	"github.com/Axel-Vega-Garcia/distributed-workflow-engine/internal/workflow"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
+)
+
+func TestRegistrationAndCorrelation(t *testing.T) {
+	r := NewRegistry(time.Second)
+	if _, err := r.register(nil); status.Code(err) != codes.InvalidArgument {
+		t.Fatal(err)
+	}
+	reg := &pb.Register{WorkerId: "one", Capacity: 1, TaskTypes: []string{"noop"}}
+	w, err := r.register(reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.register(reg); status.Code(err) != codes.AlreadyExists {
+		t.Fatal("duplicate ID accepted")
+	}
+	_, c, err := r.reserve(context.Background(), "run", workflow.TaskDefinition{ID: "t", Type: "noop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := (<-w.out).GetAssign().Key
+	if !proto.Equal(key, c.key) {
+		t.Fatal("wrong assignment")
+	}
+	start := &pb.WorkerEvent{Event: &pb.WorkerEvent_Started{Started: key}}
+	completion := &pb.Completion{Key: key, Outcome: pb.Completion_SUCCEEDED}
+	finish := &pb.WorkerEvent{Event: &pb.WorkerEvent_Completed{Completed: completion}}
+	if r.accept(w, finish) || !r.accept(w, start) || r.accept(w, start) {
+		t.Fatal("invalid start sequence")
+	}
+	for _, change := range []func(*pb.AssignmentKey){
+		func(k *pb.AssignmentKey) { k.AssignmentId = "different" },
+		func(k *pb.AssignmentKey) { k.SessionId = "different" },
+		func(k *pb.AssignmentKey) { k.ExecutionId = "different" },
+		func(k *pb.AssignmentKey) { k.TaskId = "different" },
+	} {
+		completion.Key = proto.Clone(key).(*pb.AssignmentKey)
+		change(completion.Key)
+		if r.accept(w, finish) {
+			t.Fatal("accepted mismatched result")
+		}
+	}
+	completion.Key = key
+	completion.Outcome = pb.Completion_CANCELED
+	if r.accept(w, finish) {
+		t.Fatal("accepted unsolicited cancellation")
+	}
+	completion.Outcome = pb.Completion_SUCCEEDED
+	if len(r.Workers()[0].Assignments) != 1 || !r.accept(w, finish) || r.accept(w, finish) || len(r.Workers()[0].Assignments) != 0 {
+		t.Fatal("incorrect capacity after duplicate")
+	}
+}
+
+func TestCapacityTimeoutAndCancellation(t *testing.T) {
+	r := NewRegistry(20 * time.Millisecond)
+	task := workflow.TaskDefinition{ID: "t", Type: "noop"}
+	err := r.Dispatch(context.Background(), "id", task, func(workflow.Assignment) { t.Fatal("unexpected assignment") })
+	if err == nil || !strings.Contains(err.Error(), "no available worker") {
+		t.Fatalf("timeout: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := r.Dispatch(ctx, "id", task, nil); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+}
+
+func TestUnconfirmedCancellationRetiresSession(t *testing.T) {
+	r := NewRegistry(time.Second)
+	w, err := r.register(&pb.Register{WorkerId: "silent", Capacity: 1, TaskTypes: []string{"work"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		result <- r.Dispatch(ctx, "run", workflow.TaskDefinition{ID: "a", Type: "work"}, func(workflow.Assignment) {})
+	}()
+	timeout := time.After(5 * time.Second)
+	select {
+	case <-w.out:
+		cancel()
+	case <-timeout:
+		t.Fatal("no assignment")
+	}
+	select {
+	case msg := <-w.out:
+		if msg.GetCancel() == nil {
+			t.Fatal("missing cancellation request")
+		}
+	case <-timeout:
+		t.Fatal("cancellation was not forwarded")
+	}
+	select {
+	case err := <-result:
+		if !errors.Is(err, workflow.ErrLost) || len(r.Workers()) != 0 {
+			t.Fatalf("unconfirmed result: %v", err)
+		}
+	case <-timeout:
+		t.Fatal("silent worker held slot indefinitely")
+	}
+}
