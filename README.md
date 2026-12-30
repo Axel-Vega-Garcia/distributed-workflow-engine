@@ -6,7 +6,9 @@ when a worker crashes, a request times out, or a coordinator restarts.
 We will implement the scheduler and execution engine ourselves.
 
 **Current milestone:** The coordinator serves a single HTTP liveness endpoint.
-It can answer a health check. Workflow execution and persistence are still planned.
+The [workflow package](internal/workflow/workflow.go) can create independent
+pending executions from a reusable definition. Scheduling, running tasks,
+and persistence are still planned.
 
 ## Run locally
 
@@ -49,13 +51,15 @@ go test ./...
 An empty formatting report means the code is formatted. Run `gofmt -w` on
 any listed files. [GitHub Actions](.github/workflows/ci.yml) runs the same
 checks on pushes and pull requests.
+See [measurements](docs/benchmarks.md) for test counts, coverage, and planned benchmarks.
 
 ## Roadmap
 
 | Milestone | What to demonstrate |
 | --- | --- |
-| 1. Coordinator (current) | Run locally, serve a health check, and verify the HTTP contract in CI. |
-| 2. In-memory execution | Model workflow and task states. Build a scheduler and executor that run a small workflow in dependency order. |
+| 1. Coordinator | Run locally, serve a health check, and verify the HTTP contract in CI. |
+| 2a. Workflow models (current) | Create independent workflow and task execution records from a definition. |
+| 2b. In-memory execution | Validate dependencies, then build a scheduler and executor that run a small workflow in dependency order. |
 | 3. Durability | Persist transitions in PostgreSQL and test recovery after a coordinator restart. |
 | 4. Distributed workers | Define a gRPC API with Protocol Buffers. Test concurrent task claims, worker failures, retries, and duplicate completions. |
 | 5. Operations | Package services with Docker, expose Prometheus metrics, and build Grafana dashboards. |

@@ -10,8 +10,9 @@ repository without relying on Temporal or another workflow framework.
 
 ## Scope and planned architecture
 
-The current milestone covers the HTTP coordinator, its tests, documentation,
-and CI. The health endpoint reports that the process can respond to HTTP.
+The coordinator exposes HTTP liveness. The `internal/workflow` package models
+definitions and independent executions. Execution currently stops at creation
+of pending state.
 
 The following responsibilities describe future milestones.
 
@@ -28,7 +29,7 @@ The following responsibilities describe future milestones.
 
 - Keep executable startup and configuration in `cmd/coordinator`. Keep
   implementation code in `internal` and tests alongside the code they exercise.
-- Prefer the standard library and small, focused packages. Add dependencies
+- Prefer idiomatic Go, the standard library, and small packages. Add dependencies
   and interfaces when a concrete requirement justifies them.
 - Format Go code with `gofmt`. Return errors with context and handle fatal
   startup failures in `main`.
@@ -37,20 +38,26 @@ The following responsibilities describe future milestones.
 
 ## Verification
 
-- Add tests for expected behavior and relevant failure cases with each change.
-  Use `net/http/httptest` for HTTP routing and response contracts.
-- Run `gofmt -l .` (expect no output), `go vet ./...`, and `go test ./...`
-  from the repository root. Report failures and any checks that could not run.
+- Preserve existing behavior and tests. Test meaningful new behavior and
+  relevant failure cases. Use `net/http/httptest` for HTTP contracts.
+- At the end of each milestone, format changed Go files and run `gofmt -l .`
+  (expect no output), `go vet ./...`, and `go test ./...` from the repository
+  root. Record test counts and statement coverage in
+  [docs/benchmarks.md](docs/benchmarks.md).
 - When concurrency is introduced, test cancellation and concurrent access,
   run `go test -race ./...` on a supported toolchain, and avoid timing
   assumptions in tests. Add restart and duplicate-delivery tests as those
   behaviors become relevant.
-- Report only measured benchmark results with the command and environment.
+- Add reproducible benchmarks when performance-relevant behavior is available.
+  Record actual results, workload, commands, revision, and environment in
+  the same document. Never invent metrics or claim performance or reliability
+  beyond the evidence.
 
 ## Incremental development
 
-Follow the [README roadmap](README.md#roadmap). Work on one requested milestone
-at a time. Describe the behavior to verify, implement the smallest working
-change, run the checks, and update the README to match what works today.
-Keep future components in the roadmap until their milestone is requested.
-Do not commit or push without explicit user approval.
+Follow the [README roadmap](README.md#roadmap) one independently testable
+milestone at a time. Describe the behavior to verify, implement the smallest
+working change in scope, and update the README to match what works today.
+End each milestone with a concise summary of changes, verification results,
+skipped or failed checks, and limitations. Leave changes uncommitted for
+review. Commit or push only with explicit user approval.
