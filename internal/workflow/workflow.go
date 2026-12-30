@@ -26,6 +26,8 @@ const (
 	TaskRunning   TaskStatus = "running"
 	TaskSucceeded TaskStatus = "succeeded"
 	TaskFailed    TaskStatus = "failed"
+	TaskCanceled  TaskStatus = "canceled"
+	TaskSkipped   TaskStatus = "skipped"
 )
 
 type WorkflowStatus string
@@ -35,6 +37,7 @@ const (
 	WorkflowRunning   WorkflowStatus = "running"
 	WorkflowSucceeded WorkflowStatus = "succeeded"
 	WorkflowFailed    WorkflowStatus = "failed"
+	WorkflowCanceled  WorkflowStatus = "canceled"
 )
 
 // Execution holds the state of one workflow run. Start and finish times

@@ -10,15 +10,13 @@ repository without relying on Temporal or another workflow framework.
 
 ## Scope and planned architecture
 
-The coordinator exposes HTTP liveness. The `internal/workflow` package models
-definitions and independent executions. Execution currently stops at creation
-of pending state.
+The coordinator exposes HTTP liveness. The `internal/workflow` package
+validates definitions, schedules tasks per execution, and runs registered
+handlers sequentially in memory. Keep scheduling separate from dispatch.
 
 The following responsibilities describe future milestones.
 
 - The coordinator will accept workflow submissions and expose workflow state.
-- The execution engine will enforce valid state transitions. The scheduler
-  will decide which tasks can run based on dependencies and prior outcomes.
 - PostgreSQL will persist workflow and task state for restart recovery.
 - Workers will claim tasks and report outcomes over gRPC using Protocol
   Buffers. Define retry and duplicate handling before distributing execution.

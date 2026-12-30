@@ -80,10 +80,56 @@ Bytes represent cumulative allocations per operation, not peak memory.
 | Branching | 10000 | 9999 | Validate | 1453912 | 1729888 | 20037 |
 | Branching | 10000 | 9999 | Sort | 305488 | 245760 | 2 |
 
+## Milestones 2c and 2d — local scheduling and execution
+
+Measured 2026-12-30 on the working tree based on `0e41d3d`. Go 1.27.5,
+Windows build 26300, amd64, Intel Core Ultra 7 155U, 14 logical processors.
+Formatting, vet and tests passed. The uncached coverage command above recorded
+13 passing top-level tests (10 workflow, 3 coordinator) and 21 passing
+subtests. Statement coverage was 154/158 (97.5%) overall, 149/150 in workflow,
+5/5 in the coordinator package and 0/3 in coordinator startup.
+
+Run the [local benchmarks](../internal/workflow/engine_benchmark_test.go)
+from the repository root in PowerShell.
+
+```powershell
+go test ./internal/workflow -run '^$' -bench '^BenchmarkRun$' -benchmem -benchtime 1s -count 1
+```
+
+Each operation completes one successful workflow on a single execution
+thread of control. Both cases use the same chains and binary trees as the
+graph benchmarks. Input generation, handler registration and context setup
+are outside the timed loops.
+
+- Scheduler reuses a validated graph. It creates fresh run state, dispatches
+  and completes each task, updates counts and records timestamps without handlers.
+- Engine calls `Engine.Run` from scratch, including graph construction and
+  validation, registry checks, scheduling, context checks, task definition
+  copies and synchronous no-op handler calls.
+
+Each row is one Go benchmark sample with a one-second target. Time and
+allocations are averages per workflow. Tasks/s counts completed synthetic
+tasks divided by measured seconds. These rates describe local overhead only.
+They exclude application work, network I/O and storage.
+
+| Shape | Tasks | Edges | Operation | ns/op | tasks/s | B/op | allocs/op |
+| --- | ---: | ---: | --- | ---: | ---: | ---: | ---: |
+| linear | 100 | 99 | Scheduler | 10963 | 9121956 | 16368 | 5 |
+| linear | 100 | 99 | Engine | 43442 | 2301931 | 33976 | 311 |
+| linear | 1000 | 999 | Scheduler | 126475 | 7906721 | 155891 | 5 |
+| linear | 1000 | 999 | Engine | 550344 | 1817046 | 348709 | 3013 |
+| linear | 10000 | 9999 | Scheduler | 1684618 | 5936070 | 1532145 | 5 |
+| linear | 10000 | 9999 | Engine | 7494716 | 1334275 | 3342048 | 30041 |
+| branching | 100 | 99 | Scheduler | 14189 | 7047558 | 16368 | 5 |
+| branching | 100 | 99 | Engine | 52806 | 1893732 | 34760 | 311 |
+| branching | 1000 | 999 | Scheduler | 122339 | 8174044 | 155890 | 5 |
+| branching | 1000 | 999 | Engine | 565384 | 1768712 | 356691 | 3013 |
+| branching | 10000 | 9999 | Scheduler | 1640112 | 6097156 | 1532144 | 5 |
+| branching | 10000 | 9999 | Engine | 6414397 | 1558995 | 3422021 | 30041 |
+
 ## Future performance and reliability measurements
 
-The graph benchmarks cover in-memory algorithms only. End-to-end scheduling,
-execution throughput, and recovery remain unmeasured.
+Distributed throughput, application workload latency and recovery remain unmeasured.
 
 | Metric | How to measure once the behavior exists |
 | --- | --- |

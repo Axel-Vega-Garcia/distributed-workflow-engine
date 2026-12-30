@@ -3,14 +3,41 @@
 The goal is to build a durable workflow engine in Go, inspired by Temporal.
 The central engineering question is how a workflow can keep making progress
 when a worker crashes, a request times out, or a coordinator restarts.
-We will implement the scheduler and execution engine ourselves.
+We implement the scheduler and execution engine in Go using the standard library.
 
 **Current milestone:** The coordinator serves a single HTTP liveness endpoint.
-The workflow package supports independent pending executions and
-[dependency graph validation](internal/workflow/graph.go). Scheduling,
-running tasks, and persistence are still planned.
+The workflow package runs validated workflows sequentially in memory.
+Workflow execution is available through Go only.
 
-Call `workflow.NewGraph(def)` to validate a definition before using it.
+## Local execution
+
+Register handlers by task type in a [workflow.Engine](internal/workflow/engine.go)
+and call `engine.Run(ctx, executionID, def)`. Each handler takes a context
+and a task definition and returns an error or nil. Keep the registry and
+definition unchanged during the call. An empty execution ID, invalid graph,
+or missing handler returns an error before any run or handler starts.
+
+Each run gets a [scheduler](internal/workflow/scheduler.go) with its own FIFO
+queue and prerequisite counts. Roots start ready. Each success decrements
+only direct dependents' counts. Reaching zero queues a task once, with ties
+resolved in declaration order. The scheduler takes O(V + E) expected time
+and O(V) additional space. The graph holds no execution state.
+
+- Tasks progress from pending to ready to running to succeeded. The workflow
+  moves from pending to running and succeeds after every task succeeds.
+- The first handler error fails that task and the workflow. The caller gets
+  the execution record and a wrapped error. No further handlers start.
+- Cancellation is cooperative. The engine checks the context before dispatch
+  and after each handler returns. Cancellation observed then takes precedence
+  over the handler result and marks the run and any active task canceled.
+  Handlers must observe the context to stop early.
+- On either stop, completed tasks retain their status. All unstarted tasks
+  become skipped with a finish time and no start time. No retries or rollback
+  occur. Results are in definition order.
+
+## Dependency graph
+
+To inspect dependencies without running handlers, call `workflow.NewGraph(def)`.
 An invalid definition returns a nil graph and an error. A valid graph exposes
 `Roots`, `Dependencies`, `Dependents`, and `TopologicalOrder` as task IDs.
 Each query returns a copy. The two neighbor queries also report whether
@@ -71,9 +98,9 @@ See [measurements](docs/benchmarks.md) for test counts, coverage, and planned be
 | --- | --- |
 | 1. Coordinator | Run locally, serve a health check, and verify the HTTP contract in CI. |
 | 2a. Workflow models | Create independent workflow and task execution records from a definition. |
-| 2b. Dependency graph (current) | Validate dependencies, detect cycles, and produce a deterministic topological order. |
+| 2b. Dependency graph | Validate dependencies, detect cycles, and produce a deterministic topological order. |
 | 2c. In-memory scheduling | Track remaining prerequisites per run and make tasks ready as their dependencies succeed. |
-| 2d. Local execution | Run a small workflow in dependency order and report failures. |
+| 2d. Local execution (current) | Run handlers sequentially with fail-fast errors and cooperative cancellation. |
 | 3. Durability | Persist transitions in PostgreSQL and test recovery after a coordinator restart. |
 | 4. Distributed workers | Define a gRPC API with Protocol Buffers. Test concurrent task claims, worker failures, retries, and duplicate completions. |
 | 5. Operations | Package services with Docker, expose Prometheus metrics, and build Grafana dashboards. |
