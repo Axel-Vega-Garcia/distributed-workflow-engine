@@ -34,6 +34,8 @@ func run() error {
 	wait := flag.Duration("worker-wait", 15*time.Second, "maximum wait for a compatible worker slot")
 	limit := flag.Int("max-workflows", coordinator.DefaultLimit, "maximum simultaneous workflows")
 	workers := flag.Int("workers", coordinator.DefaultWorkers, "maximum task handlers per workflow")
+	health := flag.Duration("worker-timeout", 5*time.Second, "worker heartbeat timeout")
+	lease := flag.Duration("lease", 3*time.Second, "renewable assignment lease")
 	flag.Parse()
 	var store *postgres.Store
 	if *storage == "postgres" {
@@ -68,7 +70,10 @@ func run() error {
 			return err
 		}
 		defer rpc.Close()
-		registry = remote.NewRegistry(*wait)
+		registry, err = remote.NewTimedRegistry(*wait, *health, *lease)
+		if err != nil {
+			return err
+		}
 		manager = workflow.NewDistributedManager(coordinator.DemoEngine(), *limit, *workers, registry)
 	default:
 		return errors.New("-mode must be local or distributed")

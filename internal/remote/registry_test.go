@@ -20,7 +20,7 @@ func TestReservationRequiresCommit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = r.Dispatch(t.Context(), "run", workflow.TaskDefinition{ID: "a", Type: "noop"}, func(a workflow.Assignment) error {
+	err = r.Dispatch(t.Context(), "run", workflow.TaskDefinition{ID: "a", Type: "noop"}, 1, func(a workflow.Assignment) error {
 		if a.SessionID != w.id || a.ID == "" || len(w.out) != 0 || len(r.Workers()[0].Assignments) != 0 {
 			t.Fatal("published before commit")
 		}
@@ -46,7 +46,7 @@ func TestRegistrationAndCorrelation(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		done <- r.Dispatch(context.Background(), "run", workflow.TaskDefinition{ID: "t", Type: "noop"}, func(workflow.Assignment) error { return nil })
+		done <- r.Dispatch(context.Background(), "run", workflow.TaskDefinition{ID: "t", Type: "noop"}, 1, func(workflow.Assignment) error { return nil })
 	}()
 	key := (<-w.out).GetAssign().Key
 	if key.SessionId != w.id || key.ExecutionId != "run" || key.TaskId != "t" {
@@ -87,13 +87,13 @@ func TestRegistrationAndCorrelation(t *testing.T) {
 func TestCapacityTimeoutAndCancellation(t *testing.T) {
 	r := NewRegistry(20 * time.Millisecond)
 	task := workflow.TaskDefinition{ID: "t", Type: "noop"}
-	err := r.Dispatch(context.Background(), "id", task, func(workflow.Assignment) error { return errors.New("unexpected assignment") })
+	err := r.Dispatch(context.Background(), "id", task, 1, func(workflow.Assignment) error { return errors.New("unexpected assignment") })
 	if err == nil || !strings.Contains(err.Error(), "no available worker") {
 		t.Fatalf("timeout: %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := r.Dispatch(ctx, "id", task, nil); !errors.Is(err, context.Canceled) {
+	if err := r.Dispatch(ctx, "id", task, 1, nil); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 }
@@ -108,7 +108,7 @@ func TestUnconfirmedCancellationRetiresSession(t *testing.T) {
 	defer cancel()
 	result := make(chan error, 1)
 	go func() {
-		result <- r.Dispatch(ctx, "run", workflow.TaskDefinition{ID: "a", Type: "work"}, func(workflow.Assignment) error { return nil })
+		result <- r.Dispatch(ctx, "run", workflow.TaskDefinition{ID: "a", Type: "work"}, 1, func(workflow.Assignment) error { return nil })
 	}()
 	timeout := time.After(5 * time.Second)
 	select {

@@ -471,10 +471,118 @@ startup, executable launch, listener readiness and waiting for resumed tasks
 to finish are outside the timer. All four resumed runs were checked after
 each trial. This measures manager initialization with a warm database.
 
+## Task recovery, leases and fencing
+
+Working tree based on `4fa9d82`, 2026-12-30. Same Windows host, Go 1.27.5,
+14 logical processors, pgx configuration and PostgreSQL 17.12 Docker volume
+as Milestone 4. The coordinator, database and workers shared one machine.
+
+### Verification
+
+An uncached JSON run with the PostgreSQL and process tests enabled counted
+61 passing top-level tests (16 in the PostgreSQL package) and 55 passing
+subtests. Using the Milestone 4 cross-package coverage commands gave 81.1%
+overall and 86.0% excluding generated bindings. Child binaries run without
+instrumentation. Formatting, vet, ordinary and race tests passed. The
+expired-completion rollback test also passed three race-enabled repetitions.
+Running the pinned generator twice produced identical binding hashes.
+
+```powershell
+$env:DWE_TEST_DATABASE_URL = $env:DWE_DATABASE_URL
+$env:DWE_PROCESS_TESTS = '1'
+go test -race -count=1 ./...
+go test -race -count=5 -run 'Test(Lease|ExpiredLease|Retry|Backoff|Remote|Heartbeat|ConcurrentPersistence|AssignmentRollback|Pool|Registration)' ./internal/postgres ./internal/workflow ./internal/remote
+go test -race -count=3 -run '^TestExpiredSuccessCannotReleaseChild$' ./internal/postgres
+go test -count=1 '-coverpkg=./...' '-coverprofile=coverage.out' ./...
+go tool cover '-func=coverage.out'
+Get-Content coverage.out | Where-Object { $_ -notmatch '/api/worker/v1/' } | Set-Content -Encoding ascii hand.out
+go tool cover '-func=hand.out'
+```
+
+### Controlled worker termination
+
+Follow the [VS Code demo](../README.md#worker-crash-recovery-in-vs-code).
+Leave the coordinator ports free. The process harness creates a fresh schema
+and runs a compiled coordinator with the default four slots per workflow,
+one single-slot worker for no-ops and failures and two single-slot workers
+for waits. The heartbeat interval was 100 ms, health timeout 1 s, lease
+600 ms, per-claim renewal interval 200 ms and worker wait limit 30 s.
+
+```powershell
+$env:DWE_TEST_DATABASE_URL = $env:DWE_DATABASE_URL
+$env:DWE_PROCESS_TESTS = '1'
+$env:DWE_TRIALS = '20'
+go test -count=1 -v -run '^TestWorkerRecovery$' ./internal/postgres
+Remove-Item Env:DWE_TRIALS
+```
+
+Each trial submitted a three-task chain, a no-op, an 850 ms wait and a
+dependent no-op. After observing the middle task running, the harness killed
+its worker. The task allowed two attempts with uncertain replay enabled,
+50 ms initial delay and no jitter. The prior lease deadline bounded the
+earliest replacement. A new process restored worker capacity after each trial.
+
+All times below start immediately before the kill request. The test polls
+HTTP snapshots with a 1 ms pause between unsuccessful reads. These are
+observed upper bounds including OS termination, polling and response delays.
+Percentiles use nearest rank. Each series had 20 trials. The second series
+added a separate observation for task completion before the final dependent.
+
+| Observation | First P50 / P95 ms | Second P50 / P95 ms |
+| --- | ---: | ---: |
+| Dead session absent from worker list | 11.65 / 17.36 | 8.54 / 17.54 |
+| Replacement reported running | 679.08 / 775.36 | 656.72 / 708.71 |
+| Replacement task durably succeeded | Unmeasured | 1,522.29 / 1,709.29 |
+| Entire workflow succeeded | 1,592.47 / 1,743.99 | 1,556.56 / 1,897.88 |
+
+Each series recovered **20/20 eligible workflows (100% observed)** with
+20 replacement attempts. Each preserved the original prefix assignment
+and finish time, used the other worker, renewed the new lease and released
+the child after success. Each rejected 20/20 deliberately replayed old
+database completions using stale revisions after the runs finished. Those
+injections were synthetic. They do not count spontaneous network duplicates.
+Each run also verified a three-attempt failure, an unsafe one-attempt loss
+and a coordinator crash with a live lease, outside the timed sample.
+
+Process termination normally closes the stream promptly. This experiment
+does not measure a silent network partition. Open-stream heartbeat expiry,
+stale fences and missed task renewals are separate automated checks. These
+samples do not establish a production recovery rate or unique external effects.
+
+### Overhead and comparison
+
+```powershell
+go test ./internal/remote -run '^$' -bench '^BenchmarkHeartbeat$' -benchmem -benchtime=300ms -count=3
+go test ./internal/postgres -run '^$' -bench '^BenchmarkRenewal$' -benchtime=50x -count=3
+go test ./internal/postgres -run '^$' -bench '^BenchmarkPersistence$/^(0|20)ms$' -benchtime=20x -count=3
+```
+
+Registry processing of an already decoded heartbeat took 81.29–97.85 ns/op
+(median 90.41 ns, zero allocations) in a repeat run while verification was
+active. Earlier samples were as low as 26.27 ns. This excludes stream I/O and
+serialization. Updating a single live lease with an execution revision check
+and a synchronous PostgreSQL transaction took 3.89–7.97 ms/op (median
+6.37 ms, three trials of 50 renewals). This excludes worker communication.
+
+The previous local benchmark uses eight independent tasks, two slots and
+no retries. Median trial means from three trials of 20 workflows follow.
+
+| Workload | Milestone 4 ms | With attempts ms (range) | Tasks/s |
+| --- | ---: | ---: | ---: |
+| Memory no-op | 0.071 | 0.083 (0.063–0.095) | 96,085 |
+| PostgreSQL no-op | 164.56 | 140.20 (98.74–141.85) | 57.06 |
+| Memory 20 ms | 84.61 | 84.41 (83.82–93.56) | 94.78 |
+| PostgreSQL 20 ms | 336.77 | 255.63 (244.59–268.85) | 31.29 |
+
+The memory no-op median rose about 12 microseconds. Its ranges overlap.
+The durable medians fell in these samples, with substantial variation in
+database timing. Separate runs on a shared laptop cannot isolate the cost
+of the schema change or establish a speedup.
+
 ## Future performance and reliability measurements
 
-Multi-machine throughput, application workload latency and recovery rates
-under repeated fault injection remain unmeasured.
+Multi-machine throughput, application workload latency and recovery under
+network partitions remain unmeasured.
 
 | Metric | How to measure once the behavior exists |
 | --- | --- |

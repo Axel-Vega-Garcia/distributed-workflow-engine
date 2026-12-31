@@ -8,6 +8,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	pb "github.com/Axel-Vega-Garcia/distributed-workflow-engine/api/worker/v1"
 	"github.com/Axel-Vega-Garcia/distributed-workflow-engine/internal/remote"
@@ -21,7 +22,11 @@ func main() {
 	id := flag.String("id", "", "unique worker name")
 	capacity := flag.Int("capacity", 1, "simultaneous tasks")
 	types := flag.String("types", "noop,work,fail", "comma-separated supported types")
+	heartbeat := flag.Duration("heartbeat", time.Second, "worker heartbeat interval")
 	flag.Parse()
+	if *heartbeat < 25*time.Millisecond || *heartbeat > time.Hour || *heartbeat%time.Millisecond != 0 {
+		log.Fatal("-heartbeat must be 25ms to 1h in whole milliseconds")
+	}
 	if !remote.Loopback(*address) {
 		log.Fatal("-grpc-addr must use a loopback IP:port")
 	}
@@ -35,7 +40,7 @@ func main() {
 		log.Fatal(err)
 	}
 	defer conn.Close()
-	reg := &pb.Register{WorkerId: *id, Capacity: uint32(*capacity), TaskTypes: strings.Split(*types, ",")}
+	reg := &pb.Register{HeartbeatMs: uint32(*heartbeat / time.Millisecond), WorkerId: *id, Capacity: uint32(*capacity), TaskTypes: strings.Split(*types, ",")}
 	err = remote.Work(ctx, conn, reg, tasks.DemoEngine())
 	if ctx.Err() == nil && err != nil {
 		log.Fatal(err)

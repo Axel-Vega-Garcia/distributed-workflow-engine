@@ -15,6 +15,8 @@ message WorkerEvent {
     Register register = 1;
     AssignmentKey started = 2;
     Completion completed = 3;
+    string heartbeat_session = 4;
+    AssignmentKey renew = 5;
   }
 }
 
@@ -30,6 +32,7 @@ message Register {
   string worker_id = 1;
   repeated string task_types = 2;
   uint32 capacity = 3;
+  uint32 heartbeat_ms = 4;
 }
 
 // Echo the entire key on start and completion.
@@ -38,6 +41,7 @@ message AssignmentKey {
   string assignment_id = 2;
   string execution_id = 3;
   string task_id = 4;
+  uint32 fence = 5;
 }
 
 message Assignment {
@@ -45,6 +49,7 @@ message Assignment {
   string task_type = 2;
   string name = 3;
   uint32 duration_ms = 4;
+  uint32 lease_ms = 5;
 }
 
 message Completion {
@@ -57,4 +62,5 @@ message Completion {
   }
   Outcome outcome = 2;
   string error = 3;
+  bool permanent = 4;
 }

@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"crypto/rand"
 	"fmt"
 	"time"
 )
@@ -8,6 +9,8 @@ import (
 // scheduler owns a single run. Graph nodes and execution records both use
 // definition order. Only successful completion releases outgoing edges.
 type scheduler struct {
+	tasks         []TaskDefinition
+	delayed       map[int]time.Time
 	journal       *journal
 	dispatcher    Dispatcher
 	graph         *Graph
@@ -24,7 +27,7 @@ func newScheduler(g *Graph, d Definition, id string) *scheduler {
 	now := time.Now()
 	run := d.NewExecution(id, now)
 	s := &scheduler{
-		graph:     g,
+		graph: g, tasks: d.Tasks,
 		run:       &run,
 		limit:     1,
 		remaining: make([]int, len(g.nodes)),
@@ -59,7 +62,9 @@ func (s *scheduler) next() (int, error) {
 		s.run.Tasks[i].Status = TaskWaiting
 	} else {
 		s.run.Tasks[i].Status = TaskRunning
-		s.run.Tasks[i].StartedAt = time.Now()
+		t := &s.run.Tasks[i]
+		t.StartedAt = time.Now()
+		t.Attempt = Attempt{Number: t.Number + 1, AssignmentID: rand.Text(), AssignedAt: t.StartedAt, Outcome: TaskRunning}
 	}
 	return i, nil
 }
@@ -83,9 +88,14 @@ func (s *scheduler) record(i int, status TaskStatus, failure error) error {
 		return fmt.Errorf("task %q is not in flight", t.TaskID)
 	}
 	now := time.Now()
+	s.active--
+	if t.Status != TaskWaiting && t.Number > 0 {
+		if s.endAttempt(i, status, failure, now) {
+			return nil
+		}
+	}
 	t.Status = status
 	t.FinishedAt = now
-	s.active--
 	if status == TaskSkipped {
 		t.StartedAt = time.Time{}
 	}
@@ -131,9 +141,11 @@ func (s *scheduler) beginStop(cause error, terminal WorkflowStatus, now time.Tim
 	s.terminal = terminal
 	s.run.ErrorMessage = cause.Error()
 	s.ready = nil
+	s.delayed = nil
 	for i := range s.run.Tasks {
 		t := &s.run.Tasks[i]
-		if t.Status == TaskPending || t.Status == TaskReady {
+		if t.Status == TaskPending || t.Status == TaskReady || t.Status == TaskRetryWait {
+			t.NextAttemptAt = time.Time{}
 			t.Status = TaskSkipped
 			t.FinishedAt = now
 		}

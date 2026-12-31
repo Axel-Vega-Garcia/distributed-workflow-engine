@@ -9,30 +9,28 @@ import (
 // Dispatcher reports reservation and start, in order, then returns exactly
 // one outcome. It must never resubmit a task after an uncertain result.
 type Dispatcher interface {
-	Dispatch(context.Context, string, TaskDefinition, func(Assignment) error) error
+	Dispatch(context.Context, string, TaskDefinition, uint32, func(Assignment) error) error
 }
 
 type Assignment struct {
 	WorkerID, SessionID, ID string
-	Started                 bool
+	Started, Renewal        bool
+	LeaseUntil              time.Time
+	Fence                   uint32
 }
 
 var ErrLost = errors.New("assignment lost; execution outcome uncertain")
 
-func dispatch(ctx context.Context, remote Dispatcher, execution string, task TaskDefinition, i int, events chan<- result) result {
+func dispatch(ctx context.Context, remote Dispatcher, execution string, task TaskDefinition, fence uint32, i int, events chan<- result) result {
 	assigned := false
-	err := remote.Dispatch(ctx, execution, task, func(a Assignment) error {
-		if a.Started {
-			events <- result{index: i, progress: &a}
-			return nil
-		}
+	err := remote.Dispatch(ctx, execution, task, fence, func(a Assignment) error {
 		// Reservation is not permission to send. Wait for the owner's
 		// transaction, or release the unsent reservation on cancellation.
 		ack := make(chan error, 1)
 		events <- result{index: i, progress: &a, ack: ack}
 		select {
 		case err := <-ack:
-			assigned = err == nil
+			assigned = assigned || err == nil
 			return err
 		case <-ctx.Done():
 			return ctx.Err()
@@ -58,12 +56,16 @@ func dispatch(ctx context.Context, remote Dispatcher, execution string, task Tas
 func (s *scheduler) progress(i int, a Assignment) {
 	t := &s.run.Tasks[i]
 	if !a.Started && t.Status == TaskWaiting {
+		t.Attempt = Attempt{Number: a.Fence, Outcome: TaskAssigned, LeaseUntil: a.LeaseUntil.UTC()}
 		t.WorkerID = a.WorkerID
 		t.SessionID = a.SessionID
 		t.AssignmentID = a.ID
 		t.AssignedAt = time.Now()
 		t.Status = TaskAssigned
-	} else if a.Started && t.Status == TaskAssigned && t.AssignmentID == a.ID {
+	} else if a.Renewal && t.Status == TaskRunning && t.AssignmentID == a.ID && t.Number == a.Fence {
+		t.LeaseUntil = a.LeaseUntil.UTC()
+	} else if a.Started && t.Status == TaskAssigned && t.AssignmentID == a.ID && t.Number == a.Fence {
+		t.Outcome = TaskRunning
 		t.StartedAt = time.Now()
 		t.Status = TaskRunning
 	}

@@ -1,0 +1,21 @@
+{
+  "id": "recover-worker",
+  "tasks": [
+    {"id": "prepare", "type": "noop"},
+    {
+      "id": "process",
+      "type": "work",
+      "duration_ms": 5000,
+      "timeout_ms": 10000,
+      "depends_on": ["prepare"],
+      "retry": {
+        "max_attempts": 3,
+        "initial_delay_ms": 100,
+        "max_delay_ms": 2000,
+        "jitter_percent": 10,
+        "retry_uncertain": true
+      }
+    },
+    {"id": "publish", "type": "noop", "depends_on": ["process"]}
+  ]
+}

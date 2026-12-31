@@ -141,7 +141,7 @@ func (s *Store) Create(d workflow.Definition, r workflow.Execution, distributed 
  VALUES ($1,$2,$3,$4,$5,$6)`, r.ID, distributed, r.Status, r.CreatedAt, stamp(r.StartedAt), r.ErrorMessage)
 	event(b, r, nil, string(r.Status), "accepted")
 	for i, t := range d.Tasks {
-		b.Queue("INSERT INTO task_definitions VALUES ($1,$2,$3,$4,$5,$6)", r.ID, t.ID, i, t.Name, t.Type, int(t.DurationMS))
+		b.Queue("INSERT INTO task_definitions VALUES ($1,$2,$3,$4,$5,$6,$7,$8)", r.ID, t.ID, i, t.Name, t.Type, int(t.DurationMS), t.Retry, t.TimeoutMS)
 	}
 	for i, t := range r.Tasks {
 		for j, dep := range d.Tasks[i].DependsOn {
@@ -171,6 +171,9 @@ func (s *Store) Commit(before, after workflow.Execution) error {
 	if before.Status != after.Status || before.ErrorMessage != after.ErrorMessage {
 		event(b, after, nil, string(after.Status), after.ErrorMessage)
 	}
+	// At most one live claim is started, renewed or completed per owner event.
+	// Recovery can revoke several claims without requiring an unexpired lease.
+	guarded := -1
 	for i, t := range after.Tasks {
 		old := before.Tasks[i]
 		if old == t {
@@ -179,33 +182,56 @@ func (s *Store) Commit(before, after workflow.Execution) error {
 		if old.TaskID != t.TaskID || t.WorkflowExecutionID != after.ID || !old.FinishedAt.IsZero() {
 			return ErrStale
 		}
-		b.Queue(`UPDATE task_executions SET status=$1,ready_at=$2,started_at=$3,finished_at=$4,error_message=$5
- WHERE execution_id=$6 AND task_id=$7 AND status=$8`, t.Status, stamp(t.ReadyAt), stamp(t.StartedAt), stamp(t.FinishedAt), t.ErrorMessage, after.ID, t.TaskID, old.Status)
-		if old.AssignmentID != "" {
-			if t.AssignmentID != old.AssignmentID || old.SessionID != t.SessionID || old.WorkerID != t.WorkerID {
+		b.Queue(`UPDATE task_executions SET status=$1,ready_at=$2,started_at=$3,finished_at=$4,error_message=$5,
+ attempt_no=$9,next_attempt_at=$10 WHERE execution_id=$6 AND task_id=$7 AND status=$8 AND attempt_no=$11`,
+			t.Status, stamp(t.ReadyAt), stamp(t.StartedAt), stamp(t.FinishedAt), t.ErrorMessage, after.ID, t.TaskID, old.Status, t.Number, stamp(t.NextAttemptAt), old.Number)
+		if t.Number != old.Number {
+			local := old.Status == workflow.TaskReady && t.Status == workflow.TaskRunning && t.SessionID == "" && t.WorkerID == ""
+			remote := old.Status == workflow.TaskWaiting && t.Status == workflow.TaskAssigned && t.SessionID != "" && t.WorkerID != "" && !t.LeaseUntil.IsZero()
+			if t.Number != old.Number+1 || t.AssignmentID == "" || !(local || remote) {
 				return ErrStale
 			}
-			b.Queue(`UPDATE assignments SET status=$1,started_at=$2,finished_at=$3,error_message=$4
- WHERE id=$5 AND execution_id=$6 AND task_id=$7 AND worker_id=$8 AND session_id=$9 AND status=$10`,
-				t.Status, stamp(t.StartedAt), stamp(t.FinishedAt), t.ErrorMessage, t.AssignmentID, after.ID, t.TaskID, t.WorkerID, t.SessionID, old.Status)
-		} else if t.AssignmentID != "" {
-			if t.Status != workflow.TaskAssigned || old.Status != workflow.TaskWaiting || t.SessionID == "" || t.WorkerID == "" {
-				return ErrStale
+			b.Queue(`INSERT INTO assignments(id,execution_id,task_id,worker_id,session_id,assigned_at,status,error_message,
+ attempt_no,started_at,lease_until) VALUES ($1,$2,$3,$4,$5,$6,$7,'',$8,$9,$10)`,
+				t.AssignmentID, after.ID, t.TaskID, t.WorkerID, t.SessionID, t.AssignedAt, t.Status, t.Number, stamp(t.StartedAt), stamp(t.LeaseUntil))
+		} else if t.AssignmentID != old.AssignmentID || t.SessionID != old.SessionID || t.WorkerID != old.WorkerID {
+			return ErrStale
+		} else if old.Number > 0 && (old.Status == workflow.TaskRunning || old.Status == workflow.TaskAssigned) {
+			status, finish, reason := t.Status, t.FinishedAt, t.ErrorMessage
+			if t.Status == workflow.TaskRetryWait {
+				status, finish, reason = t.Outcome, t.EndedAt, t.Failure
 			}
-			b.Queue(`INSERT INTO assignments(id,execution_id,task_id,worker_id,session_id,assigned_at,status,error_message)
- VALUES ($1,$2,$3,$4,$5,$6,$7,'')`, t.AssignmentID, after.ID, t.TaskID, t.WorkerID, t.SessionID, t.AssignedAt, t.Status)
+			// The database clock arbitrates late results, even if the owner was
+			// queued behind other transactions. Revocation itself always remains legal.
+			requireLive := old.SessionID != "" && status != workflow.TaskLost && status != workflow.TaskSkipped && status != workflow.TaskCanceled
+			if requireLive {
+				guarded = b.Len()
+			}
+			b.Queue(`UPDATE assignments SET status=$1,started_at=$2,finished_at=$3,error_message=$4,
+ lease_until=$12,retryable=$13,retry_at=$14
+ WHERE id=$5 AND execution_id=$6 AND task_id=$7 AND worker_id=$8 AND session_id=$9
+ AND status=$10 AND attempt_no=$11 AND (NOT $15::boolean OR lease_until>clock_timestamp())`,
+				status, stamp(t.StartedAt), stamp(finish), reason, t.AssignmentID, after.ID, t.TaskID, t.WorkerID, t.SessionID, old.Status,
+				t.Number, stamp(t.LeaseUntil), t.Retryable, stamp(t.NextAttemptAt), requireLive)
+		} else if t.Attempt != old.Attempt {
+			return ErrStale
 		}
-		event(b, after, t.TaskID, string(t.Status), t.ErrorMessage)
+		if t.Status != old.Status {
+			event(b, after, t.TaskID, string(t.Status), t.ErrorMessage)
+		}
 	}
 	return s.write(func(ctx context.Context, tx pgx.Tx) error {
 		results := tx.SendBatch(ctx, b)
 		defer results.Close()
-		for range b.Len() {
+		for index := range b.Len() {
 			tag, err := results.Exec()
 			if err != nil {
 				return err
 			}
 			if tag.RowsAffected() != 1 {
+				if index == guarded {
+					return errors.Join(ErrStale, workflow.ErrLeaseExpired)
+				}
 				return ErrStale
 			}
 		}

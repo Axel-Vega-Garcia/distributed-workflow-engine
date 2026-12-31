@@ -2,9 +2,11 @@ package remote
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"sync"
+	"time"
 
 	pb "github.com/Axel-Vega-Garcia/distributed-workflow-engine/api/worker/v1"
 	"github.com/Axel-Vega-Garcia/distributed-workflow-engine/internal/workflow"
@@ -22,6 +24,13 @@ type job struct {
 func Work(ctx context.Context, conn grpc.ClientConnInterface, reg *pb.Register, engine workflow.Engine) error {
 	if reg.GetCapacity() < 1 || reg.Capacity > MaxCapacity {
 		return fmt.Errorf("capacity must be 1..%d", MaxCapacity)
+	}
+	interval := time.Duration(reg.HeartbeatMs) * time.Millisecond
+	if interval == 0 {
+		interval = time.Second
+	}
+	if interval < 25*time.Millisecond || interval > time.Hour {
+		return fmt.Errorf("invalid heartbeat interval")
 	}
 	handlers := workflow.Engine{}
 	for _, typ := range reg.TaskTypes {
@@ -82,10 +91,29 @@ func Work(ctx context.Context, conn grpc.ClientConnInterface, reg *pb.Register, 
 		cancel context.CancelFunc
 	}
 	active := map[string]activeTask{}
+	heartbeat := time.NewTicker(interval)
+	defer heartbeat.Stop()
+	var renew <-chan time.Time
+	var ticker *time.Ticker
+	defer func() {
+		if ticker != nil {
+			ticker.Stop()
+		}
+	}()
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-heartbeat.C:
+			if err := stream.Send(&pb.WorkerEvent{Event: &pb.WorkerEvent_HeartbeatSession{HeartbeatSession: session}}); err != nil {
+				return err
+			}
+		case <-renew:
+			for _, t := range active {
+				if err := stream.Send(&pb.WorkerEvent{Event: &pb.WorkerEvent_Renew{Renew: t.key}}); err != nil {
+					return err
+				}
+			}
 		case err := <-readErr:
 			return err
 		case msg := <-incoming:
@@ -99,6 +127,13 @@ func Work(ctx context.Context, conn grpc.ClientConnInterface, reg *pb.Register, 
 			key := a.GetKey()
 			if key.GetSessionId() != session || key.AssignmentId == "" || key.TaskId == "" || key.ExecutionId == "" || handlers[a.TaskType] == nil || a.DurationMs > 5000 || len(active) >= int(reg.Capacity) || active[key.AssignmentId].cancel != nil {
 				return fmt.Errorf("invalid or excess assignment")
+			}
+			if key.Fence == 0 || a.LeaseMs < 100 {
+				return fmt.Errorf("missing fence or lease")
+			}
+			if ticker == nil {
+				ticker = time.NewTicker(time.Duration(a.LeaseMs) * time.Millisecond / 3)
+				renew = ticker.C
 			}
 			if err := stream.Send(&pb.WorkerEvent{Event: &pb.WorkerEvent_Started{Started: key}}); err != nil {
 				return err
@@ -129,6 +164,7 @@ func perform(j job, handlers workflow.Engine) *pb.Completion {
 	}
 	if err != nil {
 		result.Error = err.Error()
+		result.Permanent = errors.Is(err, workflow.ErrPermanent)
 		result.Outcome = pb.Completion_FAILED
 		if err == context.Canceled && j.ctx.Err() != nil {
 			result.Outcome = pb.Completion_CANCELED

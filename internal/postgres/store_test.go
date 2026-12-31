@@ -136,7 +136,7 @@ func TestMigrationOwnershipAndRecovery(t *testing.T) {
 	check(t, s.migrate())
 	var versions int
 	check(t, s.pool.QueryRow(t.Context(), "SELECT count(*) FROM schema_migrations").Scan(&versions))
-	if versions != 1 {
+	if versions != 2 {
 		t.Fatal(versions)
 	}
 	d := chain()
@@ -263,8 +263,8 @@ func TestSubmissionRollback(t *testing.T) {
 
 type testDispatcher struct{ sent atomic.Bool }
 
-func (d *testDispatcher) Dispatch(_ context.Context, _ string, _ workflow.TaskDefinition, report func(workflow.Assignment) error) error {
-	if err := report(workflow.Assignment{WorkerID: "worker", SessionID: "session", ID: "claim"}); err != nil {
+func (d *testDispatcher) Dispatch(_ context.Context, _ string, _ workflow.TaskDefinition, fence uint32, report func(workflow.Assignment) error) error {
+	if err := report(workflow.Assignment{WorkerID: "worker", SessionID: "session", ID: "claim", Fence: fence, LeaseUntil: time.Now().Add(time.Second)}); err != nil {
 		return err
 	}
 	d.sent.Store(true)
@@ -318,6 +318,8 @@ func TestStaleAndDuplicateCompletion(t *testing.T) {
 	next := func(r workflow.Execution) workflow.Execution { r.Revision++; r.Tasks = slices.Clone(r.Tasks); return r }
 	a := next(r)
 	task := &a.Tasks[0]
+	task.Number = 1
+	task.LeaseUntil = time.Now().Add(time.Minute)
 	task.AssignmentID, task.SessionID, task.WorkerID = "claim", "session", "worker"
 	task.Status, task.AssignedAt = workflow.TaskAssigned, time.Now()
 	check(t, s.Commit(r, a))

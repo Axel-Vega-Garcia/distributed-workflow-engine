@@ -80,6 +80,8 @@ type WorkerEvent struct {
 	//	*WorkerEvent_Register
 	//	*WorkerEvent_Started
 	//	*WorkerEvent_Completed
+	//	*WorkerEvent_HeartbeatSession
+	//	*WorkerEvent_Renew
 	Event         isWorkerEvent_Event `protobuf_oneof:"event"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -149,6 +151,24 @@ func (x *WorkerEvent) GetCompleted() *Completion {
 	return nil
 }
 
+func (x *WorkerEvent) GetHeartbeatSession() string {
+	if x != nil {
+		if x, ok := x.Event.(*WorkerEvent_HeartbeatSession); ok {
+			return x.HeartbeatSession
+		}
+	}
+	return ""
+}
+
+func (x *WorkerEvent) GetRenew() *AssignmentKey {
+	if x != nil {
+		if x, ok := x.Event.(*WorkerEvent_Renew); ok {
+			return x.Renew
+		}
+	}
+	return nil
+}
+
 type isWorkerEvent_Event interface {
 	isWorkerEvent_Event()
 }
@@ -165,11 +185,23 @@ type WorkerEvent_Completed struct {
 	Completed *Completion `protobuf:"bytes,3,opt,name=completed,proto3,oneof"`
 }
 
+type WorkerEvent_HeartbeatSession struct {
+	HeartbeatSession string `protobuf:"bytes,4,opt,name=heartbeat_session,json=heartbeatSession,proto3,oneof"`
+}
+
+type WorkerEvent_Renew struct {
+	Renew *AssignmentKey `protobuf:"bytes,5,opt,name=renew,proto3,oneof"`
+}
+
 func (*WorkerEvent_Register) isWorkerEvent_Event() {}
 
 func (*WorkerEvent_Started) isWorkerEvent_Event() {}
 
 func (*WorkerEvent_Completed) isWorkerEvent_Event() {}
+
+func (*WorkerEvent_HeartbeatSession) isWorkerEvent_Event() {}
+
+func (*WorkerEvent_Renew) isWorkerEvent_Event() {}
 
 type CoordinatorEvent struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -274,6 +306,7 @@ type Register struct {
 	WorkerId      string                 `protobuf:"bytes,1,opt,name=worker_id,json=workerId,proto3" json:"worker_id,omitempty"`
 	TaskTypes     []string               `protobuf:"bytes,2,rep,name=task_types,json=taskTypes,proto3" json:"task_types,omitempty"`
 	Capacity      uint32                 `protobuf:"varint,3,opt,name=capacity,proto3" json:"capacity,omitempty"`
+	HeartbeatMs   uint32                 `protobuf:"varint,4,opt,name=heartbeat_ms,json=heartbeatMs,proto3" json:"heartbeat_ms,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -329,6 +362,13 @@ func (x *Register) GetCapacity() uint32 {
 	return 0
 }
 
+func (x *Register) GetHeartbeatMs() uint32 {
+	if x != nil {
+		return x.HeartbeatMs
+	}
+	return 0
+}
+
 // Echo the entire key on start and completion.
 type AssignmentKey struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -336,6 +376,7 @@ type AssignmentKey struct {
 	AssignmentId  string                 `protobuf:"bytes,2,opt,name=assignment_id,json=assignmentId,proto3" json:"assignment_id,omitempty"`
 	ExecutionId   string                 `protobuf:"bytes,3,opt,name=execution_id,json=executionId,proto3" json:"execution_id,omitempty"`
 	TaskId        string                 `protobuf:"bytes,4,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	Fence         uint32                 `protobuf:"varint,5,opt,name=fence,proto3" json:"fence,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -398,12 +439,20 @@ func (x *AssignmentKey) GetTaskId() string {
 	return ""
 }
 
+func (x *AssignmentKey) GetFence() uint32 {
+	if x != nil {
+		return x.Fence
+	}
+	return 0
+}
+
 type Assignment struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Key           *AssignmentKey         `protobuf:"bytes,1,opt,name=key,proto3" json:"key,omitempty"`
 	TaskType      string                 `protobuf:"bytes,2,opt,name=task_type,json=taskType,proto3" json:"task_type,omitempty"`
 	Name          string                 `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`
 	DurationMs    uint32                 `protobuf:"varint,4,opt,name=duration_ms,json=durationMs,proto3" json:"duration_ms,omitempty"`
+	LeaseMs       uint32                 `protobuf:"varint,5,opt,name=lease_ms,json=leaseMs,proto3" json:"lease_ms,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -466,11 +515,19 @@ func (x *Assignment) GetDurationMs() uint32 {
 	return 0
 }
 
+func (x *Assignment) GetLeaseMs() uint32 {
+	if x != nil {
+		return x.LeaseMs
+	}
+	return 0
+}
+
 type Completion struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Key           *AssignmentKey         `protobuf:"bytes,1,opt,name=key,proto3" json:"key,omitempty"`
 	Outcome       Completion_Outcome     `protobuf:"varint,2,opt,name=outcome,proto3,enum=workflow.worker.v1.Completion_Outcome" json:"outcome,omitempty"`
 	Error         string                 `protobuf:"bytes,3,opt,name=error,proto3" json:"error,omitempty"`
+	Permanent     bool                   `protobuf:"varint,4,opt,name=permanent,proto3" json:"permanent,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -526,45 +583,58 @@ func (x *Completion) GetError() string {
 	return ""
 }
 
+func (x *Completion) GetPermanent() bool {
+	if x != nil {
+		return x.Permanent
+	}
+	return false
+}
+
 var File_api_worker_v1_worker_proto protoreflect.FileDescriptor
 
 const file_api_worker_v1_worker_proto_rawDesc = "" +
 	"\n" +
-	"\x1aapi/worker/v1/worker.proto\x12\x12workflow.worker.v1\"\xd1\x01\n" +
+	"\x1aapi/worker/v1/worker.proto\x12\x12workflow.worker.v1\"\xbb\x02\n" +
 	"\vWorkerEvent\x12:\n" +
 	"\bregister\x18\x01 \x01(\v2\x1c.workflow.worker.v1.RegisterH\x00R\bregister\x12=\n" +
 	"\astarted\x18\x02 \x01(\v2!.workflow.worker.v1.AssignmentKeyH\x00R\astarted\x12>\n" +
-	"\tcompleted\x18\x03 \x01(\v2\x1e.workflow.worker.v1.CompletionH\x00R\tcompletedB\a\n" +
+	"\tcompleted\x18\x03 \x01(\v2\x1e.workflow.worker.v1.CompletionH\x00R\tcompleted\x12-\n" +
+	"\x11heartbeat_session\x18\x04 \x01(\tH\x00R\x10heartbeatSession\x129\n" +
+	"\x05renew\x18\x05 \x01(\v2!.workflow.worker.v1.AssignmentKeyH\x00R\x05renewB\a\n" +
 	"\x05event\"\xb3\x01\n" +
 	"\x10CoordinatorEvent\x12\x1f\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tH\x00R\tsessionId\x128\n" +
 	"\x06assign\x18\x02 \x01(\v2\x1e.workflow.worker.v1.AssignmentH\x00R\x06assign\x12;\n" +
 	"\x06cancel\x18\x03 \x01(\v2!.workflow.worker.v1.AssignmentKeyH\x00R\x06cancelB\a\n" +
-	"\x05event\"b\n" +
+	"\x05event\"\x85\x01\n" +
 	"\bRegister\x12\x1b\n" +
 	"\tworker_id\x18\x01 \x01(\tR\bworkerId\x12\x1d\n" +
 	"\n" +
 	"task_types\x18\x02 \x03(\tR\ttaskTypes\x12\x1a\n" +
-	"\bcapacity\x18\x03 \x01(\rR\bcapacity\"\x8f\x01\n" +
+	"\bcapacity\x18\x03 \x01(\rR\bcapacity\x12!\n" +
+	"\fheartbeat_ms\x18\x04 \x01(\rR\vheartbeatMs\"\xa5\x01\n" +
 	"\rAssignmentKey\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12#\n" +
 	"\rassignment_id\x18\x02 \x01(\tR\fassignmentId\x12!\n" +
 	"\fexecution_id\x18\x03 \x01(\tR\vexecutionId\x12\x17\n" +
-	"\atask_id\x18\x04 \x01(\tR\x06taskId\"\x93\x01\n" +
+	"\atask_id\x18\x04 \x01(\tR\x06taskId\x12\x14\n" +
+	"\x05fence\x18\x05 \x01(\rR\x05fence\"\xae\x01\n" +
 	"\n" +
 	"Assignment\x123\n" +
 	"\x03key\x18\x01 \x01(\v2!.workflow.worker.v1.AssignmentKeyR\x03key\x12\x1b\n" +
 	"\ttask_type\x18\x02 \x01(\tR\btaskType\x12\x12\n" +
 	"\x04name\x18\x03 \x01(\tR\x04name\x12\x1f\n" +
 	"\vduration_ms\x18\x04 \x01(\rR\n" +
-	"durationMs\"\xe6\x01\n" +
+	"durationMs\x12\x19\n" +
+	"\blease_ms\x18\x05 \x01(\rR\aleaseMs\"\x84\x02\n" +
 	"\n" +
 	"Completion\x123\n" +
 	"\x03key\x18\x01 \x01(\v2!.workflow.worker.v1.AssignmentKeyR\x03key\x12@\n" +
 	"\aoutcome\x18\x02 \x01(\x0e2&.workflow.worker.v1.Completion.OutcomeR\aoutcome\x12\x14\n" +
-	"\x05error\x18\x03 \x01(\tR\x05error\"K\n" +
+	"\x05error\x18\x03 \x01(\tR\x05error\x12\x1c\n" +
+	"\tpermanent\x18\x04 \x01(\bR\tpermanent\"K\n" +
 	"\aOutcome\x12\x17\n" +
 	"\x13OUTCOME_UNSPECIFIED\x10\x00\x12\r\n" +
 	"\tSUCCEEDED\x10\x01\x12\n" +
@@ -598,21 +668,22 @@ var file_api_worker_v1_worker_proto_goTypes = []any{
 	(*Completion)(nil),       // 6: workflow.worker.v1.Completion
 }
 var file_api_worker_v1_worker_proto_depIdxs = []int32{
-	3, // 0: workflow.worker.v1.WorkerEvent.register:type_name -> workflow.worker.v1.Register
-	4, // 1: workflow.worker.v1.WorkerEvent.started:type_name -> workflow.worker.v1.AssignmentKey
-	6, // 2: workflow.worker.v1.WorkerEvent.completed:type_name -> workflow.worker.v1.Completion
-	5, // 3: workflow.worker.v1.CoordinatorEvent.assign:type_name -> workflow.worker.v1.Assignment
-	4, // 4: workflow.worker.v1.CoordinatorEvent.cancel:type_name -> workflow.worker.v1.AssignmentKey
-	4, // 5: workflow.worker.v1.Assignment.key:type_name -> workflow.worker.v1.AssignmentKey
-	4, // 6: workflow.worker.v1.Completion.key:type_name -> workflow.worker.v1.AssignmentKey
-	0, // 7: workflow.worker.v1.Completion.outcome:type_name -> workflow.worker.v1.Completion.Outcome
-	1, // 8: workflow.worker.v1.WorkerService.Connect:input_type -> workflow.worker.v1.WorkerEvent
-	2, // 9: workflow.worker.v1.WorkerService.Connect:output_type -> workflow.worker.v1.CoordinatorEvent
-	9, // [9:10] is the sub-list for method output_type
-	8, // [8:9] is the sub-list for method input_type
-	8, // [8:8] is the sub-list for extension type_name
-	8, // [8:8] is the sub-list for extension extendee
-	0, // [0:8] is the sub-list for field type_name
+	3,  // 0: workflow.worker.v1.WorkerEvent.register:type_name -> workflow.worker.v1.Register
+	4,  // 1: workflow.worker.v1.WorkerEvent.started:type_name -> workflow.worker.v1.AssignmentKey
+	6,  // 2: workflow.worker.v1.WorkerEvent.completed:type_name -> workflow.worker.v1.Completion
+	4,  // 3: workflow.worker.v1.WorkerEvent.renew:type_name -> workflow.worker.v1.AssignmentKey
+	5,  // 4: workflow.worker.v1.CoordinatorEvent.assign:type_name -> workflow.worker.v1.Assignment
+	4,  // 5: workflow.worker.v1.CoordinatorEvent.cancel:type_name -> workflow.worker.v1.AssignmentKey
+	4,  // 6: workflow.worker.v1.Assignment.key:type_name -> workflow.worker.v1.AssignmentKey
+	4,  // 7: workflow.worker.v1.Completion.key:type_name -> workflow.worker.v1.AssignmentKey
+	0,  // 8: workflow.worker.v1.Completion.outcome:type_name -> workflow.worker.v1.Completion.Outcome
+	1,  // 9: workflow.worker.v1.WorkerService.Connect:input_type -> workflow.worker.v1.WorkerEvent
+	2,  // 10: workflow.worker.v1.WorkerService.Connect:output_type -> workflow.worker.v1.CoordinatorEvent
+	10, // [10:11] is the sub-list for method output_type
+	9,  // [9:10] is the sub-list for method input_type
+	9,  // [9:9] is the sub-list for extension type_name
+	9,  // [9:9] is the sub-list for extension extendee
+	0,  // [0:9] is the sub-list for field type_name
 }
 
 func init() { file_api_worker_v1_worker_proto_init() }
@@ -624,6 +695,8 @@ func file_api_worker_v1_worker_proto_init() {
 		(*WorkerEvent_Register)(nil),
 		(*WorkerEvent_Started)(nil),
 		(*WorkerEvent_Completed)(nil),
+		(*WorkerEvent_HeartbeatSession)(nil),
+		(*WorkerEvent_Renew)(nil),
 	}
 	file_api_worker_v1_worker_proto_msgTypes[1].OneofWrappers = []any{
 		(*CoordinatorEvent_SessionId)(nil),

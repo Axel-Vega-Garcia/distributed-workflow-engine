@@ -12,16 +12,19 @@ type Definition struct {
 
 // TaskDefinition identifies dependencies by task ID within the same definition.
 type TaskDefinition struct {
-	ID         string   `json:"id"`
-	Name       string   `json:"name"`
-	Type       string   `json:"type"`
-	DependsOn  []string `json:"depends_on"`
-	DurationMS uint32   `json:"duration_ms,omitempty"`
+	Retry      RetryPolicy `json:"retry,omitzero"`
+	TimeoutMS  uint32      `json:"timeout_ms,omitempty"`
+	ID         string      `json:"id"`
+	Name       string      `json:"name"`
+	Type       string      `json:"type"`
+	DependsOn  []string    `json:"depends_on"`
+	DurationMS uint32      `json:"duration_ms,omitempty"`
 }
 
 type TaskStatus string
 
 const (
+	TaskRetryWait TaskStatus = "retry_wait"
 	TaskPending   TaskStatus = "pending"
 	TaskReady     TaskStatus = "ready"
 	TaskWaiting   TaskStatus = "waiting"
@@ -61,18 +64,30 @@ type Execution struct {
 
 // TaskExecution is identified by the pair (WorkflowExecutionID, TaskID).
 type TaskExecution struct {
-	WorkflowExecutionID string     `json:"workflow_execution_id"`
-	TaskID              string     `json:"task_id"`
-	WorkerID            string     `json:"worker_id,omitempty"`
-	SessionID           string     `json:"session_id,omitempty"`
-	AssignmentID        string     `json:"assignment_id,omitempty"`
-	AssignedAt          time.Time  `json:"assigned_at,omitzero"`
-	Status              TaskStatus `json:"status"`
-	ReadyAt             time.Time  `json:"ready_at"`
-	CreatedAt           time.Time  `json:"created_at"`
-	StartedAt           time.Time  `json:"started_at"`
-	FinishedAt          time.Time  `json:"finished_at"`
-	ErrorMessage        string     `json:"error_message,omitempty"`
+	WorkflowExecutionID string `json:"workflow_execution_id"`
+	TaskID              string `json:"task_id"`
+	Attempt
+	NextAttemptAt time.Time  `json:"next_attempt_at,omitzero"`
+	Status        TaskStatus `json:"status"`
+	ReadyAt       time.Time  `json:"ready_at"`
+	CreatedAt     time.Time  `json:"created_at"`
+	StartedAt     time.Time  `json:"started_at"`
+	FinishedAt    time.Time  `json:"finished_at"`
+	ErrorMessage  string     `json:"error_message,omitempty"`
+}
+
+// Attempt is the latest ownership record. Number is also the per-task fence.
+type Attempt struct {
+	Number       uint32     `json:"attempt,omitempty"`
+	AssignmentID string     `json:"assignment_id,omitempty"`
+	WorkerID     string     `json:"worker_id,omitempty"`
+	SessionID    string     `json:"session_id,omitempty"`
+	AssignedAt   time.Time  `json:"assigned_at,omitzero"`
+	LeaseUntil   time.Time  `json:"lease_until,omitzero"`
+	Outcome      TaskStatus `json:"attempt_status,omitempty"`
+	EndedAt      time.Time  `json:"attempt_finished_at,omitzero"`
+	Failure      string     `json:"attempt_error,omitempty"`
+	Retryable    bool       `json:"retryable,omitempty"`
 }
 
 // NewExecution creates independent pending state for a caller-supplied run ID.

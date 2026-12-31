@@ -19,7 +19,7 @@ func TestResumeRebuildsRemainingPrerequisites(t *testing.T) {
 	r.Tasks[1].Status, r.Tasks[1].FinishedAt = TaskSucceeded, time.Now()
 	original := r.Tasks[1]
 	r.Tasks[2].Status = TaskWaiting
-	s := resume(g, &r)
+	s := resume(g, &r, d.Tasks)
 	if !slices.Equal(s.ready, []int{2}) || s.remaining[0] != 1 || r.Tasks[1] != original {
 		t.Fatal(r, s.ready)
 	}
@@ -58,7 +58,7 @@ func TestResumeStopsUncertainOrCanceledRuns(t *testing.T) {
 			}
 			r.Tasks[0].Status = tc.status
 			r.Tasks[1].Status = TaskWaiting
-			s := resume(g, &r)
+			s := resume(g, &r, d.Tasks)
 			if len(s.ready) != 0 || r.Status != tc.run || r.FinishedAt.IsZero() || r.Tasks[0].Status != tc.task || r.Tasks[1].Status != TaskSkipped || r.Tasks[2].Status != TaskSkipped {
 				t.Fatal(r)
 			}

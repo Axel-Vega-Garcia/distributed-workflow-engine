@@ -83,9 +83,9 @@ filenames in `schema_migrations`. Add new versions for subsequent changes.
   ready or unassigned waiting tasks and keeps completed tasks intact. Start
   with the original execution mode and enough workflow slots for resumable runs.
   Assigned or running tasks with no durable result become `lost`, including
-  local running tasks. Outstanding unclaimed work is skipped and the run
-  fails unless cancellation already won. A crash between commit and send
-  can therefore lose a task that never ran. No uncertain work is retried.
+  local running tasks. Without explicit retry safety and remaining attempts,
+  outstanding work is skipped and the run fails unless cancellation already
+  won. A crash between commit and send may lose a task that never ran.
 
 One session holds a schema-scoped advisory lock and serializes writes.
 Use a fixed schema and a direct connection, without transaction pooling.
@@ -100,6 +100,101 @@ Every transition incurs a database round trip and snapshot work. History stays
 in memory and is reloaded in full, so startup and storage costs grow with use.
 See the [measured overhead](docs/benchmarks.md). This design provides neither
 coordinator failover nor exactly-once external effects.
+
+## Attempts, leases and retries
+
+Each logical task has one current attempt in its HTTP snapshot. PostgreSQL
+[migration 002](internal/postgres/migrations/002_attempts.sql) preserves old
+assignment IDs and records each new attempt in a separate `assignments` row,
+including local executions. The task's increasing `attempt` number is its
+fencing token. A remote worker echoes this number, the random assignment
+ID, run ID, task ID and session ID. Only the current claim can complete
+or renew. Worker binaries and coordinator should be rebuilt together.
+
+Set the following optional task fields as in [recovery.json](examples/recovery.json).
+
+| Field | Meaning and limits |
+| --- | --- |
+| `timeout_ms` | Execution timeout up to 3,600,000 ms. Zero or omitted keeps the 30 s remote deadline and no local deadline. Local handlers must cooperate with context cancellation. |
+| `retry.max_attempts` | Includes the first attempt. Zero, one or omitted means one attempt. Configure 2–100 and at least one retry category to enable retries. |
+| `retry.retry_failures` | Opt into retries after reported handler failures. A handler wrapping `workflow.ErrPermanent` always stops retries. |
+| `retry.retry_uncertain` | Opt into replay after disconnect, timeout, lease loss or coordinator crash. Use only when duplicate execution is safe. |
+| `retry.initial_delay_ms`, `retry.max_delay_ms` | Defaults of 100 and 30,000 ms. Zero selects the default. Initial must be at most the maximum, which cannot exceed one hour. |
+| `retry.jitter_percent` | 0–100, default 0. Randomly reduce the capped exponential delay by up to this percentage. |
+
+After attempt N, backoff doubles N−1 times. The owner commits the outcome
+and `next_attempt_at` together. A `retry_wait` task frees its slot and leaves
+dependents blocked. For uncertain work, replacement also waits until the
+previous lease deadline. A restored coordinator revokes orphaned attempts
+under its advisory lock, honors saved retry times, then reserves a fresh
+compatible worker and commits the new fence before sending work. Unavailable
+capacity still obeys `-worker-wait`. Exhaustion fails the workflow. Cancellation
+clears pending retries. Inspect all attempts with the following query.
+
+```sql
+SELECT execution_id, task_id, attempt_no, id, worker_id, session_id, status,
+       assigned_at, started_at, lease_until, finished_at, error_message,
+       retryable, retry_at
+FROM assignments ORDER BY execution_id, task_id, attempt_no;
+```
+
+Workers send `-heartbeat 1s` by default. The coordinator tracks the last
+heartbeat and last accepted message in `GET /workers`. It evicts silent
+sessions after `-worker-timeout 5s`, including open streams. A replacement
+worker may reuse the name after eviction and receives a new session.
+Each active task sends separate renewals every third of its `-lease 3s`.
+Health and lease durations range from 100 ms to one hour. Use whole
+milliseconds for leases and heartbeats. Heartbeats must be at least 25 ms
+and at most half the health timeout.
+
+Timers track live claims without scanning history. A lease expiry retires
+the session and may interrupt its other claims. Task deadlines trigger
+cancellation independently of renewals. PostgreSQL checks the previous
+lease against its clock and the ownership revision in the same transaction
+as updates. Keep database and coordinator clocks synchronized. The registry
+uses the same deadline to reject late messages. Retries give **at-least-once**
+execution semantics within a finite attempt budget. Fencing protects engine
+state. A stale worker can still produce external effects. Use an idempotent
+operation or an external system that checks ownership.
+
+### Worker crash recovery in VS Code
+
+Open a PowerShell terminal at the repository root. Follow the PostgreSQL
+setup above through `-migrate-only`, leaving ports 8080 and 9090 free.
+Run the following in the same terminal.
+
+```powershell
+$env:DWE_TEST_DATABASE_URL = $env:DWE_DATABASE_URL
+$env:DWE_PROCESS_TESTS = '1'
+$env:DWE_TRIALS = '1'
+go test -count=1 -v ./internal/postgres -run '^TestWorkerRecovery$'
+Remove-Item Env:DWE_TRIALS, Env:DWE_PROCESS_TESTS
+```
+
+The test builds independent executables, submits a chain, forcibly kills
+the worker running the middle task and checks that another worker finishes
+attempt two. It also exercises exhaustion, unsafe loss and coordinator restart.
+Use 20 trials for the [recorded experiment](docs/benchmarks.md).
+
+For an interactive run, use the durable distributed coordinator from the
+setup above. Open three more VS Code PowerShell terminals at the repository
+root. In terminal 2 run `go run ./cmd/worker -id first -types noop,work`.
+In terminal 3 run `go run ./cmd/worker -id second -types noop,work`.
+In terminal 4 run the following commands.
+
+```powershell
+$base = 'http://127.0.0.1:8080'
+$id = (Invoke-RestMethod -Method Post -Uri "$base/workflows" -ContentType 'application/json' -InFile '.\examples\recovery.json').id
+do {
+    $run = Invoke-RestMethod "$base/workflows/$id"
+    $run.tasks | Format-Table task_id,status,attempt,worker_id,assignment_id,next_attempt_at
+    Start-Sleep -Milliseconds 400
+} while ($run.status -eq 'running')
+```
+
+Press Ctrl+C in the terminal matching the running `process` worker during
+its five-second wait. Expect `prepare` to stay at attempt one, `process`
+to move through retry wait to attempt two and `publish` to run once.
 
 ## Distributed Windows demo
 
@@ -185,13 +280,9 @@ This stops one of its own worker processes during the second run.
   Session, assignment, execution and task IDs must all match. Missing starts,
   stale messages and duplicate results cannot release capacity.
 - Stream loss removes that session. Unconfirmed assignments become `lost`
-  even without a start acknowledgment. The first such failure fails the run
-  unless another failure or cancellation already won. A confirmation timeout
-  of 30 seconds, or two seconds after a cancellation request, evicts the
-  entire session and can affect other workflows sharing that worker.
-  Cancellation cannot undo completed effects. No retries, heartbeats,
-  durable leases, fencing or exactly-once guarantee exist. Coordinator crash
-  recovery requires PostgreSQL.
+  even without a start acknowledgment. By default this fails the workflow.
+  Unconfirmed cancellation after two seconds evicts the session. Coordinator
+  crash recovery requires PostgreSQL.
 - Ctrl+C on the coordinator cancels active workflows and keeps gRPC available
   while draining, subject to the five-second shutdown deadline. HTTP and
   gRPC use loopback only. The transport is **unauthenticated and unencrypted**
@@ -361,7 +452,7 @@ keeps dependency decisions local if dispatch later moves across a network.
 - Tasks move from pending to ready (`ready_at`) to running at dispatch
   (`started_at`). The owner records `finished_at` when applying the result.
   A workflow succeeds only after every task succeeds.
-- The first failure the owner observes stops dispatch, preserves its task ID
+- The first failure without an eligible retry stops dispatch, preserves its task ID
   and error as the workflow cause, and cancels sibling contexts. If external
   cancellation is observed first, the final workflow status is canceled.
 - Completed successes stand. A handler returning its context error or nil
@@ -370,7 +461,7 @@ keeps dependency decisions local if dispatch later moves across a network.
   Undispatched work and claims canceled before handler entry are skipped.
 - While draining, the workflow remains running with no finish time. The
   owner collects outstanding results and joins workers before publishing
-  the final status. There are no retries or side-effect reversals. Handlers that ignore
+  the final status. Cancellation cannot reverse side effects. Handlers that ignore
   cancellation can keep a run open until process exit. The coordinator
   bounds shutdown waiting to five seconds and cannot force a handler to stop.
 
@@ -435,8 +526,8 @@ latency measurement limitations, and the longer CPU comparison.
 | 2e. Execution management | Submit, inspect, and cancel concurrent workflows through a local HTTP API. |
 | 2f. Bounded task concurrency | Dispatch independent tasks to local workers and drain outstanding work on failure. |
 | 3. Distributed workers | Coordinate independent worker sessions over gRPC and detect lost assignments. |
-| 4. Durability and recovery (current) | Commit transitions to PostgreSQL, resume unassigned work and fail uncertain assignments. |
-| 4a. Safe retry design | Define task idempotency, fencing and lease semantics before permitting retries. |
+| 4. Durability and recovery | Commit transitions to PostgreSQL and restore workflow state. |
+| 4a. Task recovery (current) | Track attempts, heartbeat health, renewable leases, fencing and opt-in retries. |
 | 5. Operations | Package services with Docker, expose Prometheus metrics, and build Grafana dashboards. |
 | 6. Cloud deployment | Provision AWS infrastructure with Terraform and run the services on Kubernetes. |
 

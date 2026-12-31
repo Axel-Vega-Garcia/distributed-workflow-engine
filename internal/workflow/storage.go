@@ -56,6 +56,9 @@ func (j *journal) save(run *Execution) error {
 	run.Revision = j.committed.Revision + 1
 	if err := m.store.Commit(j.committed, *run); err != nil {
 		*run = copyRun(j.committed)
+		if errors.Is(err, ErrLeaseExpired) {
+			return err
+		}
 		return m.fail(err)
 	}
 	j.committed = copyRun(*run)
@@ -100,7 +103,7 @@ func (m *Manager) Restore(store Store) error {
 			return fmt.Errorf("execution %s: %w", run.ID, err)
 		}
 		r.journal = &journal{manager: m, committed: copyRun(run)}
-		s := resume(g, &run)
+		s := resume(g, &run, rec.Definition.Tasks)
 		s.journal = r.journal
 		if err := s.persist(); err != nil {
 			return err
@@ -126,22 +129,37 @@ func (m *Manager) Restore(store Store) error {
 
 // Assigned and running tasks crossed the side-effect boundary. Waiting tasks
 // have no committed assignment and can safely reenter the ready queue.
-func resume(g *Graph, run *Execution) *scheduler {
+func resume(g *Graph, run *Execution, tasks []TaskDefinition) *scheduler {
 	now := time.Now()
-	s := &scheduler{graph: g, run: run, remaining: make([]int, len(g.nodes))}
+	s := &scheduler{tasks: tasks, graph: g, run: run, remaining: make([]int, len(g.nodes))}
+	// One unsafe sibling forces the whole run to stop. Revoke all claims
+	// in that case, including otherwise retryable siblings.
 	uncertain := false
+	for i, t := range run.Tasks {
+		switch t.Status {
+		case TaskAssigned, TaskRunning:
+			p := tasks[i].Retry
+			if t.Number == 0 || !p.Uncertain || t.Number >= p.MaxAttempts {
+				uncertain = true
+			}
+		case TaskFailed, TaskLost, TaskCanceled, TaskSkipped:
+			uncertain = true
+		}
+	}
 	for i := range run.Tasks {
 		t := &run.Tasks[i]
 		switch t.Status {
 		case TaskRunning, TaskAssigned:
+			if !uncertain && s.endAttempt(i, TaskLost, ErrLost, now) {
+				continue
+			}
 			t.Status = TaskLost
 			t.FinishedAt = now
 			t.ErrorMessage = "coordinator restarted; task outcome uncertain"
+			t.Outcome, t.EndedAt, t.Failure = TaskLost, now, t.ErrorMessage
 			uncertain = true
 		case TaskSucceeded:
 			s.succeeded++
-		case TaskFailed, TaskLost, TaskCanceled, TaskSkipped:
-			uncertain = true
 		}
 	}
 	run.Status = WorkflowRunning
@@ -167,6 +185,10 @@ func resume(g *Graph, run *Execution) *scheduler {
 	}
 	for i, n := range g.nodes {
 		t := &run.Tasks[i]
+		if t.Status == TaskRetryWait {
+			s.delay(i, t.NextAttemptAt)
+			continue
+		}
 		if t.Status == TaskSucceeded {
 			continue
 		}

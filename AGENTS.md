@@ -34,22 +34,39 @@ and session identity, cancellation requests and transition history.
 Commit admission before acknowledgment, assignments before sending, and
 results with newly ready tasks and terminal outcomes before publication.
 Keep handlers and worker I/O outside transactions. On write failure stop
-dispatch and require restart. Rebuild readiness from committed successes,
-resume only unassigned work and mark uncertain assignments lost. Keep
-recovery fail-fast. Account for serialized write latency and full history
-loading when evaluating changes.
+dispatch and require restart. Rebuild readiness from committed successes.
+Account for serialized write latency and full history loading when evaluating changes.
+
+## Attempts and automatic recovery
+
+Keep one logical task and an immutable identity for each attempt. Increase
+the per-task attempt number on every claim and use it as the fencing token.
+Check the complete key, original session, live lease and revision on updates.
+Worker heartbeats certify session liveness only. Renew individual active
+claims separately and keep execution deadlines independent of renewals.
+Use bounded timers for live claims and retry waits. Keep backoff out of slots.
+
+Default to one attempt. Require explicit opt-in for known handler failures
+and separately for uncertain outcomes. Preserve permanent failures. Commit
+the old outcome and next eligible time together before a replacement. On
+restart revoke orphaned claims and honor both backoff and prior lease expiry.
+Only logical success releases dependents. Exhaustion and unsafe losses fail
+fast. Cancellation must never cause another attempt. At-least-once execution
+can repeat external effects even when stale database writes are fenced.
 
 Follow the [PostgreSQL setup and crash demo](README.md#durable-execution-with-postgresql).
 Use isolated schemas via `DWE_TEST_DATABASE_URL` and set `DWE_PROCESS_TESTS=1`
 with ports 8080 and 9090 free for the forced-restart test. Run these checks
 with race detection and report skipped integrations explicitly. Keep credentials
-out of source control and logs.
+out of source control and logs. Follow the [Windows worker recovery demo](README.md#worker-crash-recovery-in-vs-code)
+and run `go test -count=1 -v ./internal/postgres -run '^TestWorkerRecovery$'`
+with both test variables set. Set `DWE_TRIALS=20` for timing runs. Report
+worker detection, replacement start and completion separately.
 
 ## Future milestones
 
 The following responsibilities describe future milestones.
 
-- Durable leases, fencing and idempotency will govern retries and recovery.
 - Docker, Kubernetes, Terraform, and AWS will support deployment. Prometheus
   and Grafana will support monitoring.
 
