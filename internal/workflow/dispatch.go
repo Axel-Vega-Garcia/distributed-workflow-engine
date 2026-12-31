@@ -54,6 +54,7 @@ func dispatch(ctx context.Context, remote Dispatcher, execution string, task Tas
 
 // Only the scheduling owner applies these events to the public snapshot.
 func (s *scheduler) progress(i int, a Assignment) {
+	s.touch(i)
 	t := &s.run.Tasks[i]
 	if !a.Started && t.Status == TaskWaiting {
 		t.Attempt = Attempt{Number: a.Fence, Outcome: TaskAssigned, LeaseUntil: a.LeaseUntil.UTC()}

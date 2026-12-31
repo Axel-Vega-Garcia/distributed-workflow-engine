@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"github.com/Axel-Vega-Garcia/distributed-workflow-engine/internal/telemetry"
+	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -59,7 +61,7 @@ func Work(ctx context.Context, conn grpc.ClientConnInterface, reg *pb.Register, 
 	if session == "" {
 		return fmt.Errorf("missing session ID")
 	}
-	log.Printf("connected worker=%q session=%s capacity=%d", reg.WorkerId, session, reg.Capacity)
+	slog.Info("connected", "worker", reg.WorkerId, "session", session)
 	incoming := make(chan *pb.CoordinatorEvent)
 	readErr := make(chan error, 1)
 	go func() {
@@ -84,7 +86,10 @@ func Work(ctx context.Context, conn grpc.ClientConnInterface, reg *pb.Register, 
 		go func() {
 			defer wg.Done()
 			for j := range jobs {
-				results <- perform(j, handlers, client)
+				telemetry.WorkerBusy.Inc()
+				res := perform(j, handlers, client)
+				telemetry.WorkerBusy.Dec()
+				results <- res
 			}
 		}()
 	}
@@ -144,13 +149,13 @@ func Work(ctx context.Context, conn grpc.ClientConnInterface, reg *pb.Register, 
 			}
 			taskCtx, stop := context.WithCancel(ctx)
 			active[key.AssignmentId] = activeTask{key, stop}
-			log.Printf("start execution=%s task=%q assignment=%s", key.ExecutionId, key.TaskId, key.AssignmentId)
+			slog.Debug("task started", "worker", reg.WorkerId, "execution", key.ExecutionId, "task", key.TaskId, "attempt", key.Fence)
 			jobs <- job{taskCtx, a}
 		case result := <-results:
 			id := result.Key.AssignmentId
 			active[id].cancel()
 			delete(active, id)
-			log.Printf("finish assignment=%s outcome=%s", id, result.Outcome)
+			telemetry.WorkerResults.WithLabelValues(strings.ToLower(result.Outcome.String())).Inc()
 			if err := stream.Send(&pb.WorkerEvent{Event: &pb.WorkerEvent_Completed{Completed: result}}); err != nil {
 				return err
 			}
@@ -168,7 +173,7 @@ func perform(j job, handlers workflow.Engine, client pb.WorkerServiceClient) *pb
 		defer cancel()
 		receipt, callErr := client.Increment(ctx, &pb.IncrementRequest{Key: a.Key, IdempotencyKey: a.IdempotencyKey, Counter: a.Name})
 		if callErr == nil {
-			log.Printf("increment key=%q value=%d replayed=%t", a.IdempotencyKey, receipt.Value, receipt.Replayed)
+			slog.Debug("increment", "replayed", receipt.Replayed)
 			return result
 		}
 		if j.ctx.Err() != nil {

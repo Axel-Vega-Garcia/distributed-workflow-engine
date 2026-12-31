@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"github.com/Axel-Vega-Garcia/distributed-workflow-engine/internal/telemetry"
 
 	"github.com/Axel-Vega-Garcia/distributed-workflow-engine/internal/workflow"
 	"github.com/jackc/pgx/v5"
@@ -12,6 +13,7 @@ import (
 // Read committed gives a waiter a fresh view of the receipt after the lock.
 // The counter, receipt and attempt observation commit or roll back together.
 func (s *Store) Increment(q workflow.CounterRequest) (workflow.CounterResult, error) {
+	defer telemetry.Timer(telemetry.Effect)()
 	var result workflow.CounterResult
 	if q.IdempotencyKey != workflow.CounterKey(q.ExecutionID, q.TaskID) {
 		return result, workflow.ErrCounterConflict
@@ -77,6 +79,9 @@ func (s *Store) Increment(q workflow.CounterRequest) (workflow.CounterResult, er
 	})
 	if err != nil {
 		return workflow.CounterResult{}, err
+	}
+	if result.Replayed {
+		telemetry.Suppressed.Inc()
 	}
 	return result, nil
 }

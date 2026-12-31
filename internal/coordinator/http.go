@@ -29,6 +29,13 @@ func RoutesWithWorkers(m *workflow.Manager, registry *remote.Registry) http.Hand
 		})
 	}
 	mux.HandleFunc("GET /healthz", healthz)
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		if !m.Ready() {
+			writeError(w, 503, "not ready")
+			return
+		}
+		healthz(w, r)
+	})
 	mux.HandleFunc("POST /workflows", func(w http.ResponseWriter, r *http.Request) {
 		body, ok := readBody(w, r)
 		if !ok {

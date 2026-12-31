@@ -72,8 +72,10 @@ func (s *scheduler) endAttempt(i int, status TaskStatus, err error, now time.Tim
 	t.Failure = err.Error()
 	p := s.tasks[i].Retry
 	uncertain := status == TaskLost || errors.Is(err, ErrTimeout)
-	t.Retryable = !errors.Is(err, ErrPermanent) && s.cause == nil && s.run.ErrorMessage == "" && s.run.CancelRequestedAt.IsZero() && t.Number < p.MaxAttempts &&
+	eligible := !errors.Is(err, ErrPermanent) && s.cause == nil && s.run.ErrorMessage == "" && s.run.CancelRequestedAt.IsZero() &&
 		((uncertain && p.Uncertain) || (!uncertain && status == TaskFailed && p.Failures))
+	t.Retryable = eligible && t.Number < p.MaxAttempts
+	t.Exhausted = eligible && t.Number >= p.MaxAttempts
 	if !t.Retryable {
 		return false
 	}

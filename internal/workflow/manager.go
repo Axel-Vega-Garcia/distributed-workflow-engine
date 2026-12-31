@@ -5,6 +5,8 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"github.com/Axel-Vega-Garcia/distributed-workflow-engine/internal/telemetry"
+	"log/slog"
 	"maps"
 	"slices"
 	"sync"
@@ -140,6 +142,8 @@ func (m *Manager) Start(d Definition) (string, error) {
 	}
 	m.records[id] = r
 	m.order = append(m.order, r)
+	telemetry.Submitted.Inc()
+	slog.Info("workflow submitted", "execution", id, "workflow", d.ID)
 	m.launch(d, s, r)
 	return id, nil
 }
@@ -150,11 +154,13 @@ func (m *Manager) launch(d Definition, s *scheduler, r *managedRun) {
 	s.dispatcher = m.dispatcher
 	ctx, cancel := context.WithCancel(m.root)
 	r.cancel = cancel
+	s.startMetrics()
 	m.active[id] = r
 	go func() {
 		r.mu.Lock()
 		// Handler failures and cancellation are recorded in the execution.
 		m.engine.execute(ctx, d, s, m.workers, &r.mu)
+		s.finishMetrics()
 		cancel()
 		r.cancel = nil
 		m.mu.Lock()

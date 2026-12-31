@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"flag"
+	"github.com/Axel-Vega-Garcia/distributed-workflow-engine/internal/telemetry"
 	"log"
 	"os"
 	"os/signal"
@@ -18,16 +19,32 @@ import (
 )
 
 func main() {
+	telemetry.InitLogs()
 	address := flag.String("grpc-addr", "127.0.0.1:9090", "coordinator endpoint (development only)")
 	id := flag.String("id", "", "unique worker name")
 	capacity := flag.Int("capacity", 1, "simultaneous tasks")
 	types := flag.String("types", "noop,work,fail", "comma-separated supported types")
 	heartbeat := flag.Duration("heartbeat", time.Second, "worker heartbeat interval")
+	metrics := flag.String("metrics-addr", "", "optional worker metrics listener")
 	flag.Parse()
+	container := os.Getenv("DWE_CONTAINER") == "1"
+	if container && *id == "" {
+		*id, _ = os.Hostname()
+	}
+	if *metrics != "" {
+		if !remote.Loopback(*metrics) && !container {
+			log.Fatal("metrics require loopback")
+		}
+		closeMetrics, err := telemetry.Listen(*metrics, telemetry.WorkerHandler())
+		if err != nil {
+			log.Fatal(err)
+		}
+		defer closeMetrics()
+	}
 	if *heartbeat < 25*time.Millisecond || *heartbeat > time.Hour || *heartbeat%time.Millisecond != 0 {
 		log.Fatal("-heartbeat must be 25ms to 1h in whole milliseconds")
 	}
-	if !remote.Loopback(*address) {
+	if !remote.Loopback(*address) && !container {
 		log.Fatal("-grpc-addr must use a loopback IP:port")
 	}
 	if strings.TrimSpace(*id) == "" || *capacity < 1 || *capacity > remote.MaxCapacity {

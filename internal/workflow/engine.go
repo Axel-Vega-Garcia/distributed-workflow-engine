@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Axel-Vega-Garcia/distributed-workflow-engine/internal/telemetry"
 	"maps"
 	"slices"
 	"strings"
@@ -251,6 +252,9 @@ func (s *scheduler) apply(r result) error {
 	if r.progress != nil {
 		s.progress(r.index, *r.progress)
 		err := s.persist()
+		if err == nil && r.progress.Renewal {
+			telemetry.Renewed.Inc()
+		}
 		r.ack <- err
 		if errors.Is(err, ErrLeaseExpired) {
 			return nil
@@ -283,6 +287,7 @@ func (e Engine) sequential(ctx context.Context, d Definition, s *scheduler, mu *
 		if err != nil {
 			return err
 		}
+		s.observe()
 		if mu != nil {
 			mu.Unlock()
 		}
@@ -293,7 +298,9 @@ func (e Engine) sequential(ctx context.Context, d Definition, s *scheduler, mu *
 		if err := ctx.Err(); err != nil {
 			s.stop(err, true)
 		}
-		if err := s.record(i, r.status, r.err); err != nil {
+		err = s.record(i, r.status, r.err)
+		s.observe()
+		if err != nil {
 			return err
 		}
 	}

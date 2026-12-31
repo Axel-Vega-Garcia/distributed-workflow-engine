@@ -3,6 +3,8 @@ package remote
 import (
 	"context"
 	"errors"
+	"github.com/Axel-Vega-Garcia/distributed-workflow-engine/internal/telemetry"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"testing"
 	"time"
 
@@ -72,6 +74,7 @@ func TestHeartbeatExpiryAndReplacement(t *testing.T) {
 }
 
 func TestLeaseExpiresWithLiveWorker(t *testing.T) {
+	baseline := testutil.ToFloat64(telemetry.Expired)
 	r, err := NewTimedRegistry(time.Second, time.Second, 150*time.Millisecond)
 	if err != nil {
 		t.Fatal(err)
@@ -85,6 +88,9 @@ func TestLeaseExpiresWithLiveWorker(t *testing.T) {
 		result <- r.Dispatch(t.Context(), "id", workflow.TaskDefinition{ID: "a", Type: "noop"}, 2, func(workflow.Assignment) error { return nil })
 	}()
 	key := (<-w.out).GetAssign().Key
+	if got := r.capacity(); got != [4]int{1, 1, 0, 1} {
+		t.Fatal(got)
+	}
 	if !r.accept(w, &pb.WorkerEvent{Event: &pb.WorkerEvent_Started{Started: key}}) {
 		t.Fatal("start refused")
 	}
@@ -101,6 +107,9 @@ func TestLeaseExpiresWithLiveWorker(t *testing.T) {
 	}
 	select {
 	case err := <-result:
+		if r.capacity() != [4]int{} || testutil.ToFloat64(telemetry.Expired) != baseline+1 {
+			t.Fatal("lease eviction metrics")
+		}
 		if !errors.Is(err, workflow.ErrLost) || renew(key) {
 			t.Fatal("expired claim retained", err)
 		}

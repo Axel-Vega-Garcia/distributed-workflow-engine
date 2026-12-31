@@ -9,6 +9,8 @@ import (
 // scheduler owns a single run. Graph nodes and execution records both use
 // definition order. Only successful completion releases outgoing edges.
 type scheduler struct {
+	observed      []observation
+	changed       []int
 	tasks         []TaskDefinition
 	delayed       map[int]time.Time
 	journal       *journal
@@ -45,6 +47,7 @@ func newScheduler(g *Graph, d Definition, id string) *scheduler {
 }
 
 func (s *scheduler) enqueue(i int) {
+	s.touch(i)
 	s.run.Tasks[i].ReadyAt = time.Now()
 	s.run.Tasks[i].Status = TaskReady
 	s.ready = append(s.ready, i)
@@ -58,6 +61,7 @@ func (s *scheduler) next() (int, error) {
 	i := s.ready[0]
 	s.ready = s.ready[1:]
 	s.active++
+	s.touch(i)
 	if s.dispatcher != nil {
 		s.run.Tasks[i].Status = TaskWaiting
 	} else {
@@ -89,6 +93,7 @@ func (s *scheduler) record(i int, status TaskStatus, failure error) error {
 	}
 	now := time.Now()
 	s.active--
+	s.touch(i)
 	if t.Status != TaskWaiting && t.Number > 0 {
 		if s.endAttempt(i, status, failure, now) {
 			return nil
@@ -146,6 +151,7 @@ func (s *scheduler) beginStop(cause error, terminal WorkflowStatus, now time.Tim
 		t := &s.run.Tasks[i]
 		if t.Status == TaskPending || t.Status == TaskReady || t.Status == TaskRetryWait {
 			t.NextAttemptAt = time.Time{}
+			s.touch(i)
 			t.Status = TaskSkipped
 			t.FinishedAt = now
 		}

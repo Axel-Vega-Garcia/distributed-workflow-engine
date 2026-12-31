@@ -682,6 +682,106 @@ Get-Content coverage.out | Where-Object { $_ -notmatch '/api/worker/v1/' } | Set
 go tool cover '-func=hand.out'
 ```
 
+## Milestone 6 — instrumentation and local monitoring
+
+Measured December 31, 2026 on the working tree over `397556f`. Windows
+amd64, Go 1.27.5, Intel Core Ultra 7 155U, 14 logical processors available,
+Docker Desktop Engine 29.10.2, Compose v5.8.1, Linux containers with
+7.477 GiB available. PostgreSQL 17 used an existing local volume.
+
+### Verification and scheduler overhead
+
+With `DWE_TEST_DATABASE_URL` set to the isolated development database,
+`DWE_PROCESS_TESTS=1` and ports 8080 and 9090 free, formatting, vet,
+the full suite and race detection passed. The coverage run passed 70
+top-level tests and 60 subtests with no skips, including 22 PostgreSQL
+package tests and four subtests. Statement coverage was 76.5% overall
+and 81.8% excluding generated worker bindings. Use the coverage profile
+commands above with the same environment.
+
+```powershell
+go test ./internal/workflow -run '^$' -bench '^BenchmarkObservation$' -count=5 -benchmem -benchtime=500ms
+```
+
+Each iteration creates a scheduler for the same prevalidated graph of 64
+independent no-op tasks and advances them sequentially. This isolates
+scheduler metric updates with logging suppressed. It excludes HTTP,
+scrapes, worker transport and persistence.
+
+| Observation | Five runs (ns/workflow) | Median µs/workflow | B/op | Allocs/op |
+| --- | --- | ---: | ---: | ---: |
+| Off | 37644, 40095, 44223, 43223, 39680 | 40.095 | 28064 | 69 |
+| On | 78924, 66609, 68154, 84813, 51440 | 68.154 | 29912 | 74 |
+
+The difference in medians was 28.059 µs per workflow (about 70% on
+this minimal workload), 1,848 bytes and five allocations. Real task
+durations and database calls can change that fraction substantially.
+
+### Docker and monitoring
+
+Use the [PowerShell setup](../README.md#monitoring-stack-in-vs-code)
+including the stack function and build. The isolated run used project
+`dwe-observe6`, API port 18080 and database port 55448. Both final
+images ran as 65532:65532. Local Docker image sizes were 36,476,377 bytes
+for the coordinator and 30,880,341 bytes for the worker.
+
+```powershell
+Invoke-WorkflowStack down
+Measure-Command { Invoke-WorkflowStack up -d --wait --wait-timeout 90 }
+Invoke-WorkflowStack images -q coordinator worker | Sort-Object -Unique | ForEach-Object {
+    docker image inspect --format '{{.Size}} {{.Config.User}}' $_
+}
+(Invoke-RestMethod 'http://127.0.0.1:9091/api/v1/targets').data.activeTargets |
+    Select-Object scrapeUrl,health,lastScrapeDuration
+docker stats --no-stream --format '{{.Name}} {{.CPUPerc}} {{.MemUsage}}'
+Invoke-RestMethod -Method Post -Uri "$base/workflows" -ContentType application/json -InFile examples/parallel.json
+Start-Sleep -Milliseconds 900
+docker stats --no-stream --format '{{.Name}} {{.CPUPerc}} {{.MemUsage}}'
+```
+
+One warm start took 8.814 s to satisfy Compose startup and health
+conditions, excluding builds and time to first successful scrapes.
+With five-second scrapes, the last observed durations were 10.402 ms
+for the coordinator and 2.297 and 3.162 ms for the two workers.
+Grafana's `/api/datasources/uid/dwe/health` succeeded. Its
+`/api/dashboards/uid/dwe-overview` returned 14 panels. All 36 expressions
+executed successfully through Prometheus `/api/v1/query`. This checks
+provisioning and query validity without checking browser rendering.
+
+| Service | Idle CPU % | Idle MiB | Active CPU % | Active MiB |
+| --- | ---: | ---: | ---: | ---: |
+| Coordinator | 3.37 | 6.895 | 4.25 | 8.52 |
+| Worker 1 | 0.06 | 3.789 | 0.26 | 5.027 |
+| Worker 2 | 0.07 | 5.172 | 0.53 | 6.461 |
+| PostgreSQL | 4.61 | 25.77 | 0.34 | 27.03 |
+| Prometheus | 0.00 | 21.63 | 1.71 | 22.83 |
+| Grafana | 0.27 | 100.5 | 0.87 | 99.22 |
+
+These are single Docker samples after query checks and during one
+six-task successful run with four concurrent five-second waits. Startup
+and background activity can dominate individual samples.
+
+### Failure observations
+
+Following the [worker kill demo](../README.md#scale-and-observe-recovery)
+with two workers, the surviving worker completed the workflow. Attempt
+counts were 1/2/1 with the original prepare assignment preserved.
+Successful logical tasks rose from 6 to 9, lease renewals from 19 to 24
+and free slots fell from 4 to 2. Disconnects, retries, recovered tasks
+and recovered workflows each rose from zero to one.
+
+For the [counter crash test](../README.md#reproduce-the-counter-crash-in-vs-code),
+the monitoring run temporarily published coordinator gRPC on loopback
+port 9090 and stopped the Compose workers. The test worker paused with
+`DWE_EFFECT_PHASE=after` after committing the increment. After killing it,
+starting three Compose workers completed the workflow. Both attempts
+returned 1, only the second was a replay and the orders counter was 1.
+`dwe_duplicates_suppressed_total` increased from zero to one. Prometheus
+reported four healthy application targets and six free slots. All seven
+containers exited with code zero on stop. The database volume was retained.
+These individual injections exercise the supported counter operation
+and retry policy. They cannot establish a general recovery rate.
+
 ## Future performance and reliability measurements
 
 Multi-machine throughput, application workload latency and recovery under

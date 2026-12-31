@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"github.com/Axel-Vega-Garcia/distributed-workflow-engine/internal/telemetry"
 	"log"
 	"net"
 	"net/http"
@@ -21,6 +22,7 @@ import (
 )
 
 func main() {
+	telemetry.InitLogs()
 	if err := run(); err != nil {
 		log.Fatal(err)
 	}
@@ -36,7 +38,23 @@ func run() error {
 	workers := flag.Int("workers", coordinator.DefaultWorkers, "maximum task handlers per workflow")
 	health := flag.Duration("worker-timeout", 5*time.Second, "worker heartbeat timeout")
 	lease := flag.Duration("lease", 3*time.Second, "renewable assignment lease")
+	metrics := flag.String("metrics-addr", "127.0.0.1:9464", "metrics listen address or empty to disable")
+	container := os.Getenv("DWE_CONTAINER") == "1"
 	flag.Parse()
+	httpAddr := "127.0.0.1:8080"
+	if container {
+		httpAddr = ":8080"
+	}
+	if *metrics != "" && !*migrate {
+		if !remote.Loopback(*metrics) && !container {
+			return errors.New("metrics require loopback")
+		}
+		closeMetrics, err := telemetry.Listen(*metrics, telemetry.Handler())
+		if err != nil {
+			return err
+		}
+		defer closeMetrics()
+	}
 	var store *postgres.Store
 	if *storage == "postgres" {
 		var err error
@@ -45,6 +63,7 @@ func run() error {
 			return err
 		}
 		defer store.Close()
+		store.RegisterMetrics()
 		if *migrate {
 			return nil
 		}
@@ -61,7 +80,7 @@ func run() error {
 	case "local":
 		manager = workflow.NewManagerWithWorkers(coordinator.DemoEngine(), *limit, *workers)
 	case "distributed":
-		if *wait <= 0 || !remote.Loopback(*addr) {
+		if *wait <= 0 || (!remote.Loopback(*addr) && !container) {
 			return errors.New("use a loopback IP:port and a positive -worker-wait")
 		}
 		var err error
@@ -74,6 +93,7 @@ func run() error {
 		if err != nil {
 			return err
 		}
+		registry.RegisterMetrics()
 		manager = workflow.NewDistributedManager(coordinator.DemoEngine(), *limit, *workers, registry)
 		if store != nil {
 			registry.SetCounter(manager.Increment)
@@ -83,7 +103,7 @@ func run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	listener, err := net.Listen("tcp", "127.0.0.1:8080")
+	listener, err := net.Listen("tcp", httpAddr)
 	if err != nil {
 		return err
 	}

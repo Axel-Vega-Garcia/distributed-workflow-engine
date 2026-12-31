@@ -1,0 +1,672 @@
+{
+  "uid": "dwe-overview",
+  "title": "Workflow execution and recovery",
+  "schemaVersion": 39,
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
+  "refresh": "5s",
+  "panels": [
+    {
+      "title": "Workflows per second",
+      "id": 1,
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "dwe"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(dwe_workflows_submitted_total[1m]))",
+          "legendFormat": "submitted",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "dwe"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "sum by(status)(rate(dwe_workflows_finished_total[1m]))",
+          "legendFormat": "{{status}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "dwe"
+          }
+        }
+      ]
+    },
+    {
+      "title": "Logical tasks and attempts per second",
+      "id": 2,
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "dwe"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(dwe_tasks_finished_total{status=\"succeeded\"}[1m]))",
+          "legendFormat": "successful tasks",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "dwe"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "sum(rate(dwe_attempts_dispatched_total[1m]))",
+          "legendFormat": "dispatched attempts",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "dwe"
+          }
+        }
+      ]
+    },
+    {
+      "title": "Workflow duration",
+      "id": 3,
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "dwe"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.5, sum by(le) (rate(dwe_workflow_duration_seconds_bucket[1m])))",
+          "legendFormat": "P50",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "dwe"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by(le) (rate(dwe_workflow_duration_seconds_bucket[1m])))",
+          "legendFormat": "P95",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "dwe"
+          }
+        }
+      ]
+    },
+    {
+      "title": "Attempt duration",
+      "id": 4,
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "dwe"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.5, sum by(le) (rate(dwe_attempt_duration_seconds_bucket[1m])))",
+          "legendFormat": "P50",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "dwe"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by(le) (rate(dwe_attempt_duration_seconds_bucket[1m])))",
+          "legendFormat": "P95",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "dwe"
+          }
+        }
+      ]
+    },
+    {
+      "title": "Scheduling latency",
+      "id": 5,
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "dwe"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.5, sum by(le) (rate(dwe_scheduling_latency_seconds_bucket[1m])))",
+          "legendFormat": "P50",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "dwe"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by(le) (rate(dwe_scheduling_latency_seconds_bucket[1m])))",
+          "legendFormat": "P95",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "dwe"
+          }
+        }
+      ]
+    },
+    {
+      "title": "Assignment to start",
+      "id": 6,
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "dwe"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.5, sum by(le) (rate(dwe_assignment_latency_seconds_bucket[1m])))",
+          "legendFormat": "P50",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "dwe"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by(le) (rate(dwe_assignment_latency_seconds_bucket[1m])))",
+          "legendFormat": "P95",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "dwe"
+          }
+        }
+      ]
+    },
+    {
+      "title": "Live work",
+      "id": 7,
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "dwe"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(dwe_workflows_active)",
+          "legendFormat": "workflows_active",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "dwe"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "sum(dwe_tasks_ready)",
+          "legendFormat": "tasks_ready",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "dwe"
+          }
+        },
+        {
+          "refId": "C",
+          "expr": "sum(dwe_tasks_waiting)",
+          "legendFormat": "tasks_waiting",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "dwe"
+          }
+        },
+        {
+          "refId": "D",
+          "expr": "sum(dwe_tasks_running)",
+          "legendFormat": "tasks_running",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "dwe"
+          }
+        }
+      ]
+    },
+    {
+      "title": "Worker health and capacity",
+      "id": 8,
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "dwe"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(dwe_workers_connected)",
+          "legendFormat": "workers_connected",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "dwe"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "sum(dwe_workers_healthy)",
+          "legendFormat": "workers_healthy",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "dwe"
+          }
+        },
+        {
+          "refId": "C",
+          "expr": "sum(dwe_slots_available)",
+          "legendFormat": "slots_available",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "dwe"
+          }
+        },
+        {
+          "refId": "D",
+          "expr": "sum(dwe_slots_occupied)",
+          "legendFormat": "slots_occupied",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "dwe"
+          }
+        }
+      ]
+    },
+    {
+      "title": "Attempt failures and retries · 5m",
+      "id": 9,
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "dwe"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 32,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(increase(dwe_attempts_finished_total{status=~\"failed|lost\"}[5m]))",
+          "legendFormat": "failed or lost",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "dwe"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "sum(increase(dwe_retries_total[5m]))",
+          "legendFormat": "retries",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "dwe"
+          }
+        },
+        {
+          "refId": "C",
+          "expr": "sum(increase(dwe_retries_exhausted_total[5m]))",
+          "legendFormat": "retries_exhausted",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "dwe"
+          }
+        }
+      ]
+    },
+    {
+      "title": "Ownership and health events · 5m",
+      "id": 10,
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "dwe"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 32,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(increase(dwe_lease_expirations_total[5m]))",
+          "legendFormat": "lease_expirations",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "dwe"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "sum(increase(dwe_heartbeat_expirations_total[5m]))",
+          "legendFormat": "heartbeat_expirations",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "dwe"
+          }
+        },
+        {
+          "refId": "C",
+          "expr": "sum(increase(dwe_rejected_completions_total[5m]))",
+          "legendFormat": "rejected_completions",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "dwe"
+          }
+        },
+        {
+          "refId": "D",
+          "expr": "sum(increase(dwe_worker_disconnects_total[5m]))",
+          "legendFormat": "worker_disconnects",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "dwe"
+          }
+        }
+      ]
+    },
+    {
+      "title": "Recovery and duplicate suppression · 5m",
+      "id": 11,
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "dwe"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 40,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(increase(dwe_tasks_recovered_total[5m]))",
+          "legendFormat": "tasks_recovered",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "dwe"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "sum(increase(dwe_workflows_recovered_total[5m]))",
+          "legendFormat": "workflows_recovered",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "dwe"
+          }
+        },
+        {
+          "refId": "C",
+          "expr": "sum(increase(dwe_workflows_resumed_total[5m]))",
+          "legendFormat": "workflows_resumed",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "dwe"
+          }
+        },
+        {
+          "refId": "D",
+          "expr": "sum(increase(dwe_duplicates_suppressed_total[5m]))",
+          "legendFormat": "duplicates_suppressed",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "dwe"
+          }
+        }
+      ]
+    },
+    {
+      "title": "PostgreSQL transactions",
+      "id": 12,
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "dwe"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 40,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.5, sum by(le) (rate(dwe_postgres_transaction_seconds_bucket[1m])))",
+          "legendFormat": "P50",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "dwe"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by(le) (rate(dwe_postgres_transaction_seconds_bucket[1m])))",
+          "legendFormat": "P95",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "dwe"
+          }
+        }
+      ]
+    },
+    {
+      "title": "Storage errors · 5m",
+      "id": 13,
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "dwe"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 48,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(increase(dwe_storage_errors_total[5m]))",
+          "legendFormat": "storage_errors",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "dwe"
+          }
+        }
+      ]
+    },
+    {
+      "title": "Counter RPC storage time",
+      "id": 14,
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "dwe"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 48,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.5, sum by(le) (rate(dwe_counter_operation_seconds_bucket[1m])))",
+          "legendFormat": "P50",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "dwe"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by(le) (rate(dwe_counter_operation_seconds_bucket[1m])))",
+          "legendFormat": "P95",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "dwe"
+          }
+        }
+      ]
+    }
+  ]
+}

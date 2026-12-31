@@ -6,6 +6,7 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"github.com/Axel-Vega-Garcia/distributed-workflow-engine/internal/telemetry"
 	"time"
 
 	"github.com/Axel-Vega-Garcia/distributed-workflow-engine/internal/workflow"
@@ -66,6 +67,13 @@ func Open(url string) (*Store, error) {
 	return s, nil
 }
 
+func (s *Store) RegisterMetrics() {
+	telemetry.GaugeFunc("postgres_pool_utilization", "Acquired connections divided by pool limit", func() float64 {
+		stats := s.pool.Stat()
+		return float64(stats.AcquiredConns()) / float64(stats.MaxConns())
+	})
+}
+
 func (s *Store) Close() {
 	s.gate <- struct{}{}
 	defer func() { <-s.gate }()
@@ -76,7 +84,12 @@ func (s *Store) Close() {
 	}
 }
 
-func (s *Store) write(fn func(context.Context, pgx.Tx) error) error {
+func (s *Store) write(fn func(context.Context, pgx.Tx) error) (failure error) {
+	defer func() {
+		if failure != nil && !errors.Is(failure, ErrStale) && !errors.Is(failure, workflow.ErrNotOwner) && !errors.Is(failure, workflow.ErrCounterConflict) {
+			telemetry.Errors.Inc()
+		}
+	}()
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	select {
@@ -88,6 +101,7 @@ func (s *Store) write(fn func(context.Context, pgx.Tx) error) error {
 	if s.owner == nil {
 		return errors.New("store closed")
 	}
+	defer telemetry.Timer(telemetry.Transaction)()
 	return pgx.BeginFunc(ctx, s.owner, func(tx pgx.Tx) error { return fn(ctx, tx) })
 }
 

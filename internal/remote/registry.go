@@ -6,7 +6,8 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"log"
+	"github.com/Axel-Vega-Garcia/distributed-workflow-engine/internal/telemetry"
+	"log/slog"
 	"net/netip"
 	"slices"
 	"strings"
@@ -126,7 +127,8 @@ func (r *Registry) register(reg *pb.Register) (*session, error) {
 	w.watchdog = time.AfterFunc(r.health, func() { r.watch(w) })
 	r.workers = append(r.workers, w)
 	r.notify()
-	log.Printf("registered worker=%q session=%s capacity=%d", reg.WorkerId, w.id, reg.Capacity)
+	telemetry.Registrations.Inc()
+	slog.Info("worker registered", "worker", reg.WorkerId, "session", w.id, "capacity", reg.Capacity)
 	return w, nil
 }
 
@@ -146,7 +148,14 @@ func (r *Registry) removeLocked(w *session, reason string) {
 	}
 	clear(w.tasks)
 	r.notify()
-	log.Printf("removed worker=%q reason=%s", w.reg.WorkerId, reason)
+	telemetry.Disconnects.Inc()
+	if reason == "heartbeat expired" {
+		telemetry.Heartbeats.Inc()
+	}
+	if reason == "assignment lease expired" {
+		telemetry.Expired.Inc()
+	}
+	slog.Warn("worker removed", "worker", w.reg.WorkerId, "session", w.id, "reason", reason)
 }
 
 // Connect has a single writer and a single reader. Returning from the RPC
@@ -177,7 +186,10 @@ func (r *Registry) Connect(stream pb.WorkerService_ConnectServer) error {
 				return
 			}
 			if !r.accept(w, event) {
-				log.Printf("rejected unexpected worker event from %q", w.reg.WorkerId)
+				if event.GetCompleted() != nil {
+					telemetry.Stale.Inc()
+					slog.Warn("completion rejected", "worker", w.reg.WorkerId, "assignment", event.GetCompleted().GetKey().GetAssignmentId())
+				}
 			}
 		}
 	}()
@@ -476,6 +488,28 @@ func (r *Registry) revoke(w *session, c *claim, err error) error {
 		r.removeLocked(w, "lease update rejected")
 	}
 	return fmt.Errorf("%w: %v", workflow.ErrLost, err)
+}
+
+// RegisterMetrics reads session state only, never execution history.
+func (r *Registry) RegisterMetrics() {
+	for i, name := range []string{"workers_connected", "workers_healthy", "slots_available", "slots_occupied"} {
+		telemetry.GaugeFunc(name, name, func() float64 { return float64(r.capacity()[i]) })
+	}
+}
+func (r *Registry) capacity() [4]int {
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	counts := [4]int{len(r.workers)}
+	now := time.Now()
+	for _, w := range r.workers {
+		counts[3] += len(w.tasks)
+		if now.Before(w.lastHeartbeat.Add(r.health)) {
+			counts[1]++
+			counts[2] += int(w.reg.Capacity) - len(w.tasks)
+		}
+	}
+	return counts
 }
 
 type WorkerInfo struct {

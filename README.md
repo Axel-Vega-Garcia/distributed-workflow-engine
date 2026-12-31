@@ -12,6 +12,110 @@ in either local or distributed mode. By default, four workflows can run
 at once with four task slots each. Both limits are configurable. Use Go 1.24+
 for either mode. Local mode is the default and requires no worker processes.
 
+## Monitoring stack in VS Code
+
+Start Docker Desktop with Linux containers. In a Windows PowerShell terminal
+at the repository root, stop any native coordinator using port 8080. Use
+the same project name and database password when returning to an existing
+volume. For first use choose two different URL-safe passwords and save
+them privately. The following prompts keep them out of command history.
+
+```powershell
+$env:DWE_DB_PASSWORD = [Net.NetworkCredential]::new('', (Read-Host 'Database password' -AsSecureString)).Password
+$env:DWE_GRAFANA_PASSWORD = [Net.NetworkCredential]::new('', (Read-Host 'Grafana password' -AsSecureString)).Password
+$env:DWE_HTTP_PORT = '8080'
+$env:DWE_DB_PORT = '55432'
+function Invoke-WorkflowStack { docker compose -p dwe-local -f compose.yaml -f compose.monitoring.yaml @args }
+Invoke-WorkflowStack config --quiet
+Invoke-WorkflowStack build
+Invoke-WorkflowStack up -d --wait
+Invoke-WorkflowStack ps
+$base = "http://127.0.0.1:$env:DWE_HTTP_PORT"
+Invoke-RestMethod "$base/readyz"
+(Invoke-RestMethod "$base/workers").workers
+```
+
+The [overlay](compose.monitoring.yaml) runs two workers by default. Each
+uses its container hostname as its ID and has two slots. The multi-stage
+[Dockerfile](Dockerfile) builds the two Go binaries separately and runs
+each as UID 65532. Only the coordinator receives the database URL.
+The database, API and monitoring UIs publish loopback ports. Worker gRPC
+and metrics listeners stay inside the Compose network. Use this setup on
+a trusted development host. Docker administrators can inspect environment
+variables. Never publish the rendered configuration or put secrets in Git.
+
+* Open [Grafana](http://127.0.0.1:3000/d/dwe-overview) with user `admin`
+  and the Grafana password entered above. Provisioning loads the data source
+  and dashboard automatically. Allow a few seconds after startup.
+* Open [Prometheus targets](http://127.0.0.1:9091/targets). Expect one
+  coordinator and one target per worker. DNS discovery refreshes every
+  five seconds. In [Prometheus](http://127.0.0.1:9091), query
+  `dwe_tasks_finished_total{status="succeeded"}` for cumulative throughput
+  counts or `rate(dwe_tasks_finished_total{status="succeeded"}[1m])` for tasks/s.
+
+### Scale and observe recovery
+
+Continue in the same terminal. Wait for two scrapes before submitting work
+so the rate panels have a baseline. The following commands scale to three
+workers, submit the recovery example and kill only the project worker
+currently running the five-second middle task.
+
+```powershell
+Invoke-WorkflowStack up -d --scale worker=3 --no-deps worker
+Start-Sleep -Seconds 12
+$id = (Invoke-RestMethod -Method Post -Uri "$base/workflows" -ContentType 'application/json' -InFile '.\examples\recovery.json').id
+$url = "$base/workflows/$id"
+do {
+    Start-Sleep -Milliseconds 100
+    $run = Invoke-RestMethod $url
+} while ($run.status -eq 'running' -and $run.tasks[1].status -ne 'running')
+$worker = $run.tasks[1].worker_id
+$target = @(Invoke-WorkflowStack ps -q worker | Where-Object { $worker -and $_.StartsWith($worker) })
+if ($target.Count -ne 1 -or $run.tasks[1].status -ne 'running') { throw 'No active demo worker' }
+docker kill $target[0]
+do {
+    Start-Sleep -Milliseconds 500
+    $run = Invoke-RestMethod $url
+    $run.tasks | Format-Table task_id, status, attempt, worker_id
+} while ($run.status -eq 'running')
+Invoke-WorkflowStack logs --tail 20 coordinator
+Invoke-WorkflowStack up -d --scale worker=2 --no-deps worker
+```
+
+Expect attempts 1, 2 and 1. Watch worker capacity fall and the retries,
+recovered tasks and recovered workflows counters increase. Fast transitions
+may occur entirely between scrapes. The dashboard uses one-minute rates,
+five-minute increases and histogram bucket estimates. Rate functions
+handle process counter resets. A quiet interval can have no percentile data.
+For the separate effect replay test see [counter recovery](#reproduce-the-counter-crash-in-vs-code).
+
+```powershell
+Invoke-WorkflowStack down
+```
+
+This retains PostgreSQL history. Avoid `down -v`. The monitoring containers
+use ephemeral storage. Recreating them reloads provisioning and starts fresh
+time series. Plain `docker compose up` still starts just the database.
+
+### Operational signals
+
+Native builds use loopback. The coordinator defaults to
+`-metrics-addr 127.0.0.1:9464`. Each native worker can opt in with a different
+address such as `-metrics-addr 127.0.0.1:9465`. Scrape `GET /metrics` there.
+An empty address disables the listener. Leave `DWE_CONTAINER` unset outside
+Docker. JSON logs carry execution, task and worker identifiers for diagnosis.
+Metrics aggregate bounded statuses without identifiers. Logical outcomes
+count once per task, while attempt counters include replacement work.
+Scheduling measures ready to grant or local dispatch. Assignment latency
+measures remote grant to observed start. Successful retries count as
+recovery, including retries of known failures. Duplicate suppression counts
+committed replay responses. Database pool utilization includes the pinned writer.
+
+`GET /healthz` confirms HTTP liveness. `GET /readyz` returns 503 during
+shutdown, after a detected storage failure or when workflow slots are full.
+It does not ping PostgreSQL or require compatible workers. Check worker
+capacity and storage errors separately.
+
 ## Durable execution with PostgreSQL
 
 Use Docker Compose and PowerShell for development. The [Compose service](compose.yaml)
@@ -355,7 +459,7 @@ This stops one of its own worker processes during the second run.
   crash recovery requires PostgreSQL.
 - Ctrl+C on the coordinator cancels active workflows and keeps gRPC available
   while draining, subject to the five-second shutdown deadline. HTTP and
-  gRPC use loopback only. The transport is **unauthenticated and unencrypted**
+  gRPC use loopback in native mode. The transport is **unauthenticated and unencrypted**
   for development. Do not expose it externally. TLS, authentication and
   deployment hardening remain future work.
 
@@ -599,7 +703,7 @@ latency measurement limitations, and the longer CPU comparison.
 | 4. Durability and recovery | Commit transitions to PostgreSQL and restore workflow state. |
 | 5a. Task recovery | Track attempts, heartbeat health, renewable leases, fencing and opt-in retries. |
 | 5b. Idempotent task effects (current) | Commit a counter change and its receipt together and replay the result after a crash. |
-| 6. Operations | Package services with Docker, expose Prometheus metrics, and build Grafana dashboards. |
+| 6. Operations (current) | Package services with Docker, expose Prometheus metrics, and provision Grafana dashboards. |
 | 7. Cloud deployment | Provision AWS infrastructure with Terraform and run the services on Kubernetes. |
 
 See [AGENTS.md](AGENTS.md) for design boundaries and testing conventions.

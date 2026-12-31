@@ -83,12 +83,26 @@ Use a test-only barrier before completion and verify PostgreSQL counter
 values, receipts and assignment outcomes. Keep worker credentials separate
 from database credentials. Do not add production crash switches.
 
+## Operations
+
+Keep native listeners on loopback and container metrics on the Compose
+network. Preserve the database-only base file. Follow the [monitoring
+demo](README.md#monitoring-stack-in-vs-code) to build, scale and test the
+overlay. Stop it without deleting volumes. Confirm target health, Grafana
+data source connectivity and provisioned queries against a live stack.
+
+Publish workflow transitions after commit. Separate attempts from logical
+outcomes. Keep IDs in structured logs and use bounded metric labels.
+Avoid credentials, payloads, per-heartbeat logging, history scans and SQL
+queries during scraping. Preserve liveness independently of admission
+readiness. Test metrics during concurrent collection and failure injection.
+Record overhead and sampling limitations in docs/benchmarks.md.
+
 ## Future milestones
 
 The following responsibilities describe future milestones.
 
-- Docker, Kubernetes, Terraform, and AWS will support deployment. Prometheus
-  and Grafana will support monitoring.
+- Kubernetes, Terraform, and AWS will support deployment.
 
 ## Development conventions
 

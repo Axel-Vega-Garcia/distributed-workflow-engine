@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Axel-Vega-Garcia/distributed-workflow-engine/internal/telemetry"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"sync"
 	"testing"
 	"time"
@@ -48,6 +50,7 @@ func TestCounterConcurrentReplayAndReopen(t *testing.T) {
 	url := testURL(t)
 	s := openTest(t, url)
 	q := counterClaim(t, s, "first")
+	baseline := testutil.ToFloat64(telemetry.Suppressed)
 	var wg sync.WaitGroup
 	start := make(chan struct{})
 	results := make(chan workflow.CounterResult, 12)
@@ -75,6 +78,9 @@ func TestCounterConcurrentReplayAndReopen(t *testing.T) {
 		if !result.Replayed {
 			fresh++
 		}
+	}
+	if testutil.ToFloat64(telemetry.Suppressed) != baseline+11 {
+		t.Fatal("wrong suppression count")
 	}
 	if fresh != 1 {
 		t.Fatalf("fresh deliveries: %d", fresh)

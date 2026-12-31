@@ -4,7 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"github.com/Axel-Vega-Garcia/distributed-workflow-engine/internal/telemetry"
+	"log/slog"
 	"slices"
 	"time"
 )
@@ -39,7 +40,7 @@ func copyRun(run Execution) Execution {
 
 func (m *Manager) fail(err error) error {
 	if m.failed.CompareAndSwap(false, true) {
-		log.Printf("durability failure; halting dispatch: %v", err)
+		slog.Error("storage failure, halting dispatch", "type", fmt.Sprintf("%T", err))
 		m.halt()
 	}
 	return ErrStorage
@@ -66,20 +67,27 @@ func (j *journal) save(run *Execution) error {
 }
 
 func (s *scheduler) persist() error {
-	if s.journal == nil {
-		return nil
+	if s.journal != nil {
+		if err := s.journal.save(s.run); err != nil {
+			s.changed = nil
+			return err
+		}
 	}
-	return s.journal.save(s.run)
+	s.observe()
+	return nil
 }
 
 // Restore attaches an exclusively owned store before the manager serves
 // requests. Reconcile every unfinished run before launching any work.
-func (m *Manager) Restore(store Store) error {
+func (m *Manager) Restore(store Store) (failure error) {
+	start := time.Now()
+	defer func() { observeRestore(start, failure) }()
 	if m.store != nil || len(m.records) != 0 {
 		return errors.New("restore requires a fresh manager")
 	}
 	records, err := store.Load()
 	if err != nil {
+		telemetry.Errors.Inc()
 		return err
 	}
 	m.store = store
@@ -104,11 +112,13 @@ func (m *Manager) Restore(store Store) error {
 		}
 		r.journal = &journal{manager: m, committed: copyRun(run)}
 		s := resume(g, &run, rec.Definition.Tasks)
+		prior := r.journal.committed
 		s.journal = r.journal
 		if err := s.persist(); err != nil {
 			return err
 		}
 		if run.Status != WorkflowRunning {
+			s.observeReconciled(prior)
 			continue
 		}
 		if rec.Distributed != (m.dispatcher != nil) {
@@ -122,6 +132,7 @@ func (m *Manager) Restore(store Store) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, p := range plans {
+		telemetry.Resumed.Inc()
 		m.launch(p.d, p.s, p.r)
 	}
 	return nil

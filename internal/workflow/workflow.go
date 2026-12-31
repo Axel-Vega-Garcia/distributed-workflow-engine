@@ -79,6 +79,7 @@ type TaskExecution struct {
 
 // Attempt is the latest ownership record. Number is also the per-task fence.
 type Attempt struct {
+	Exhausted    bool       `json:"-"`
 	Number       uint32     `json:"attempt,omitempty"`
 	AssignmentID string     `json:"assignment_id,omitempty"`
 	WorkerID     string     `json:"worker_id,omitempty"`
