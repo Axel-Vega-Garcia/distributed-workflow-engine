@@ -125,7 +125,9 @@ func (e Engine) execute(ctx context.Context, d Definition, s *scheduler, workers
 	}
 	jobs := make(chan job, s.limit)
 	eventsPerClaim := 1
+	var ownerDone chan struct{}
 	if s.dispatcher != nil {
+		ownerDone = make(chan struct{})
 		eventsPerClaim = 3 // assigned, started, terminal
 	}
 	results := make(chan result, eventsPerClaim*s.limit)
@@ -139,16 +141,18 @@ func (e Engine) execute(ctx context.Context, d Definition, s *scheduler, workers
 				if s.dispatcher == nil {
 					results <- e.invoke(poolCtx, d, i)
 				} else {
-					results <- dispatch(poolCtx, s.dispatcher, executionID, d.Tasks[i], j.fence, i, results)
+					results <- dispatch(poolCtx, s.dispatcher, executionID, d.Tasks[i], j.fence, i, results, ownerDone)
 				}
 			}
 		}()
 	}
 	// Even if a commit fails, cancel outstanding calls and wait outside the
-	// run lock. Buffered results and context-aware reservation barriers allow
-	// every claimed task to exit without a receiver.
+	// run lock. Release pending acknowledgments before joining dispatchers.
 	defer func() {
 		cancel()
+		if ownerDone != nil {
+			close(ownerDone)
+		}
 		close(jobs)
 		if s.journal != nil && s.journal.manager.StorageFailed() && mu != nil {
 			mu.Unlock()

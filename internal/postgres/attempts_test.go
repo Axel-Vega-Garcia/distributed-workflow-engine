@@ -80,6 +80,20 @@ func liveClaim(t testing.TB, s *Store) workflow.Execution {
 	return started
 }
 
+func TestWrongModeRestorePreservesClaim(t *testing.T) {
+	s := openTest(t, testURL(t))
+	liveClaim(t, s)
+	before := loaded(t, s).Run
+	local := workflow.NewManager(coordinator.DemoEngine(), 1)
+	if err := local.Restore(s); err == nil {
+		t.Fatal("local coordinator accepted unfinished distributed work")
+	}
+	after := loaded(t, s).Run
+	if after.Revision != before.Revision || !slices.Equal(after.Tasks, before.Tasks) {
+		t.Fatalf("incompatible startup changed revision %d to %d or modified a claim", before.Revision, after.Revision)
+	}
+}
+
 func finishClaim(r workflow.Execution, success bool) workflow.Execution {
 	done := nextRevision(r)
 	done.Status = workflow.WorkflowFailed

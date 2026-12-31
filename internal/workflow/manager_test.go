@@ -2,9 +2,53 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 )
+
+// A worker sent Started before receiving cancellation, but its report
+// reaches the scheduler after shutdown has begun draining the run.
+type lateStart struct{ issued chan struct{} }
+
+func (d lateStart) Dispatch(ctx context.Context, _ string, _ TaskDefinition, fence uint32, report func(Assignment) error) error {
+	a := Assignment{WorkerID: "w", SessionID: "s", ID: "claim", Fence: fence}
+	if err := report(a); err != nil {
+		return err
+	}
+	close(d.issued)
+	<-ctx.Done()
+	a.Started = true
+	if err := report(a); err != nil {
+		return fmt.Errorf("%w: %v", ErrLost, err)
+	}
+	return ctx.Err()
+}
+
+func TestShutdownDrainsLateStart(t *testing.T) {
+	d := lateStart{make(chan struct{})}
+	m := NewDistributedManager(Engine{"hold": func(context.Context, TaskDefinition) error {
+		panic("unexpected local execution")
+	}}, 1, 1, d)
+	id, err := m.Start(Definition{ID: "w", Tasks: []TaskDefinition{{ID: "a", Type: "hold"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	select {
+	case <-d.issued:
+	case <-ctx.Done():
+		t.Fatal("no assignment")
+	}
+	if err := m.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	run, ok := m.Get(id)
+	if !ok || run.Status != WorkflowCanceled || run.Tasks[0].Status != TaskCanceled || run.Tasks[0].StartedAt.IsZero() {
+		t.Fatalf("expected acknowledged start and canceled result: %+v", run)
+	}
+}
 
 func TestManagerOwnsSnapshots(t *testing.T) {
 	entered := make(chan struct{})

@@ -21,19 +21,19 @@ type Assignment struct {
 
 var ErrLost = errors.New("assignment lost; execution outcome uncertain")
 
-func dispatch(ctx context.Context, remote Dispatcher, execution string, task TaskDefinition, fence uint32, i int, events chan<- result) result {
+func dispatch(ctx context.Context, remote Dispatcher, execution string, task TaskDefinition, fence uint32, i int, events chan<- result, ownerDone <-chan struct{}) result {
 	assigned := false
 	err := remote.Dispatch(ctx, execution, task, fence, func(a Assignment) error {
-		// Reservation is not permission to send. Wait for the owner's
-		// transaction, or release the unsent reservation on cancellation.
+		// The owner keeps processing progress during cancellation. Abandon
+		// an acknowledgment only if the owner actually stopped receiving.
 		ack := make(chan error, 1)
 		events <- result{index: i, progress: &a, ack: ack}
 		select {
 		case err := <-ack:
 			assigned = assigned || err == nil
 			return err
-		case <-ctx.Done():
-			return ctx.Err()
+		case <-ownerDone:
+			return ErrStorage
 		}
 	})
 	status := TaskSucceeded

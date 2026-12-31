@@ -4,6 +4,9 @@
 # Binaries for programs and plugins
 *.exe
 *.exe~
+/dwe
+/coordinator
+/worker
 *.dll
 *.so
 *.dylib

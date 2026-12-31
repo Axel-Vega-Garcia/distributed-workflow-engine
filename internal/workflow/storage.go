@@ -96,6 +96,14 @@ func (m *Manager) Restore(store Store) (failure error) {
 		telemetry.Errors.Inc()
 		return err
 	}
+	// Check the entire history before reconciliation can revoke a claim or
+	// advance a revision. Completed runs are readable in either mode.
+	for i := range records {
+		rec := &records[i]
+		if (rec.Run.Status == WorkflowRunning || rec.Run.Status == WorkflowPending) && rec.Distributed != (m.dispatcher != nil) {
+			return fmt.Errorf("execution %s requires its original execution mode", rec.Run.ID)
+		}
+	}
 	m.store = store
 	m.root, m.halt = context.WithCancel(context.Background())
 	type plan struct {
@@ -130,9 +138,6 @@ func (m *Manager) Restore(store Store) (failure error) {
 		if run.Status != WorkflowRunning {
 			s.observeReconciled(prior)
 			continue
-		}
-		if rec.Distributed != (m.dispatcher != nil) {
-			return fmt.Errorf("execution %s requires its original execution mode", run.ID)
 		}
 		plans = append(plans, plan{rec.Definition, s, r})
 	}

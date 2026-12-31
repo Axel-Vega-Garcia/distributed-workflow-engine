@@ -22,6 +22,9 @@ the session registry in `internal/remote` and a separate `cmd/worker` process.
 Keep transport messages in `api/worker/v1` and domain types in `internal/workflow`.
 Regenerate both Go bindings with `scripts/generate.ps1` after contract changes.
 Never reassign an uncertain task without an explicit recovery policy.
+During cancellation, keep acknowledging assignment progress while draining.
+Only owner exit can abandon an outstanding acknowledgment. Check recovery
+mode compatibility before mutating any stored execution.
 
 ## Durable execution
 
@@ -61,11 +64,11 @@ Only logical success releases dependents. Exhaustion and unsafe losses fail
 fast. Cancellation must never cause another attempt. At-least-once execution
 can repeat external effects even when stale database writes are fenced.
 
-Follow the [PostgreSQL setup and crash demo](README.md#durable-execution-with-postgresql).
+Follow the [PostgreSQL setup and crash demo](docs/runbook.md#durable-execution-with-postgresql).
 Use isolated schemas via `DWE_TEST_DATABASE_URL` and set `DWE_PROCESS_TESTS=1`
 with ports 8080 and 9090 free for the forced-restart test. Run these checks
 with race detection and report skipped integrations explicitly. Keep credentials
-out of source control and logs. Follow the [Windows worker recovery demo](README.md#worker-crash-recovery-in-vs-code)
+out of source control and logs. Follow the [Windows worker recovery demo](docs/runbook.md#worker-crash-recovery-in-vs-code)
 and run `go test -count=1 -v ./internal/postgres -run '^TestWorkerRecovery$'`
 with both test variables set. Set `DWE_TRIALS=20` for timing runs. Report
 worker detection, replacement start and completion separately.
@@ -83,7 +86,7 @@ leave an effect committed without a successful task. Limit deduplication
 claims to this operation. At-least-once handlers calling other systems need
 those systems to enforce idempotency or provide equivalent coordination.
 
-Follow the [counter crash demo](README.md#reproduce-the-counter-crash-in-vs-code).
+Follow the [counter crash demo](docs/runbook.md#reproduce-the-counter-crash-in-vs-code).
 With the two test variables above set, run
 `go test -count=1 -v -run '^TestCounterCrashRecovery$' ./internal/postgres`.
 Use a test-only barrier before completion and verify PostgreSQL counter
@@ -94,7 +97,7 @@ from database credentials. Do not add production crash switches.
 
 Keep native listeners on loopback and container metrics on the Compose
 network. Preserve the database-only base file. Follow the [monitoring
-demo](README.md#monitoring-stack-in-vs-code) to build, scale and test the
+demo](docs/runbook.md#monitoring-stack-in-vs-code) to build, scale and test the
 overlay. Stop it without deleting volumes. Confirm target health, Grafana
 data source connectivity and provisioned queries against a live stack.
 
@@ -107,7 +110,7 @@ Record overhead and sampling limitations in docs/benchmarks.md.
 
 ## Local Kubernetes
 
-Follow [the PowerShell runbook](README.md#local-kubernetes-in-vs-code)
+Follow [the PowerShell runbook](docs/runbook.md#local-kubernetes-in-vs-code)
 for image loading, Secret creation, deployment, port forwards, scaling,
 workflow submission, failure injection and PVC-preserving shutdown.
 Use the dedicated kind-dwe8 context and dwe namespace. Keep manifests
@@ -168,7 +171,7 @@ Only claim multi-machine execution with assignment-to-instance evidence.
 
 ## Incremental development
 
-Follow the [README roadmap](README.md#roadmap) one independently testable
+Follow the [project scope](README.md) one independently testable
 milestone at a time. Describe the behavior to verify, implement the smallest
 working change in scope, and update the README to match what works today.
 End each milestone with a concise summary of changes, verification results,

@@ -142,8 +142,9 @@ The uncached coverage procedure above produced the following results.
 | Total | 19 | 35 | 88.7% (299/337) |
 
 The tests include concurrent HTTP submissions and reads, cancellation and
-loopback server shutdown. Hosted CI verification is pending. The public
-Actions runs API returned 404 and the GitHub CLI was unavailable.
+loopback server shutdown. The public Actions API returned 404 during
+development. The final authenticated check confirmed that
+[Go CI for d0eaa93](https://github.com/Axel-Vega-Garcia/distributed-workflow-engine/actions/runs/52828021324) passed.
 
 Run the [status benchmark](../internal/coordinator/workflows_test.go) from
 the repository root in PowerShell.
@@ -392,7 +393,7 @@ three-second operation deadlines. No hardware isolation or network shaping.
 
 ### Verification and reproduction
 
-Follow the [database setup](../README.md#durable-execution-with-postgresql)
+Follow the [database setup](runbook.md#durable-execution-with-postgresql)
 and keep ports 8080 and 9090 free. Each integration test or benchmark creates
 its own schema. Without a test URL, PostgreSQL tests skip.
 
@@ -501,7 +502,7 @@ go tool cover '-func=hand.out'
 
 ### Controlled worker termination
 
-Follow the [VS Code demo](../README.md#worker-crash-recovery-in-vs-code).
+Follow the [VS Code demo](runbook.md#worker-crash-recovery-in-vs-code).
 Leave the coordinator ports free. The process harness creates a fresh schema
 and runs a compiled coordinator with the default four slots per workflow,
 one single-slot worker for no-ops and failures and two single-slot workers
@@ -589,7 +590,7 @@ advisory-lock-owning writer. The processes shared one laptop.
 
 ### Crash after commit
 
-Follow the [PowerShell setup](../README.md#reproduce-the-counter-crash-in-vs-code)
+Follow the [PowerShell setup](runbook.md#reproduce-the-counter-crash-in-vs-code)
 and leave 8080 and 9090 free. With PostgreSQL running, use
 
 ```powershell
@@ -719,7 +720,7 @@ durations and database calls can change that fraction substantially.
 
 ### Docker and monitoring
 
-Use the [PowerShell setup](../README.md#monitoring-stack-in-vs-code)
+Use the [PowerShell setup](runbook.md#monitoring-stack-in-vs-code)
 including the stack function and build. The isolated run used project
 `dwe-observe6`, API port 18080 and database port 55448. Both final
 images ran as 65532:65532. Local Docker image sizes were 36,476,377 bytes
@@ -763,14 +764,14 @@ and background activity can dominate individual samples.
 
 ### Failure observations
 
-Following the [worker kill demo](../README.md#scale-and-observe-recovery)
+Following the [worker kill demo](runbook.md#scale-and-observe-recovery)
 with two workers, the surviving worker completed the workflow. Attempt
 counts were 1/2/1 with the original prepare assignment preserved.
 Successful logical tasks rose from 6 to 9, lease renewals from 19 to 24
 and free slots fell from 4 to 2. Disconnects, retries, recovered tasks
 and recovered workflows each rose from zero to one.
 
-For the [counter crash test](../README.md#reproduce-the-counter-crash-in-vs-code),
+For the [counter crash test](runbook.md#reproduce-the-counter-crash-in-vs-code),
 the monitoring run temporarily published coordinator gRPC on loopback
 port 9090 and stopped the Compose workers. The test worker paused with
 `DWE_EFFECT_PHASE=after` after committing the increment. After killing it,
@@ -976,7 +977,7 @@ Coordinator and PostgreSQL limits were 1 CPU and 256 and 512 MiB respectively.
 Each worker had 500m CPU, 128 MiB and two slots. Workflow concurrency
 within a run was capped at 16 tasks. Prometheus and Grafana were running.
 
-Follow the [local runbook](../README.md#local-kubernetes-in-vs-code),
+Follow the [local runbook](runbook.md#local-kubernetes-in-vs-code),
 forward the coordinator to 18080, and run
 `python scripts/kube_bench.py --failures 3` on the isolated cluster.
 Use no other submissions. The script also supports omitting the destructive
@@ -1075,7 +1076,7 @@ was 78.3% overall and 83.1% excluding generated worker bindings.
 One race-enabled run failed in the existing `TestDistributedShutdown`
 with a lost assignment during cancellation. The focused command
 `go test -race -count=30 -run '^TestDistributedShutdown$' ./cmd/coordinator`
-passed all repetitions. The intermittent shutdown behavior remains open.
+passed all repetitions. See the [final investigation](#shutdown-investigation) for the diagnosis and fix.
 
 Local Compose smoke check with two workers and PostgreSQL used the
 compiled CLI and the Go example. Killing the worker running the middle
@@ -1083,6 +1084,87 @@ task of `examples/recovery.json` yielded a successful run with attempt
 counts 1, 2 and 1. Failed and canceled runs returned exit 3 from `wait`.
 The SDK example completed two tasks. These are functional checks only.
 AWS deployment was canceled.
+
+## Final verification
+
+December 31, 2026. Working tree over `3f26a4f`, Windows amd64, Intel Core
+Ultra 7 155U, 14 logical processors, Go 1.27.5 and Docker Desktop. The
+PostgreSQL 17 test service on loopback port 55439 used isolated schemas.
+Set both test variables as in the [database runbook](runbook.md#reproduce-coordinator-recovery)
+and use the Milestone 10 coverage command and counting method above.
+
+Formatting, vet, module verification, regular and race suites passed.
+The coverage run passed **82 top-level tests and 81 subtests**, no skips,
+including 25 top-level PostgreSQL tests. Coverage was **77.4%** overall
+and **82.0%** excluding generated worker bindings. Child process code
+is outside the profile. Five race-enabled repetitions of selected manager,
+pool, telemetry, remote and database concurrency tests passed.
+[Hosted Go CI](https://github.com/Axel-Vega-Garcia/distributed-workflow-engine/actions/runs/52978173738)
+passed for `255b699`. That run predates the CLI and final fixes.
+
+### Shutdown investigation
+
+The first command below failed twice in 600 runs before the fix. The
+worker had started, but workflow cancellation could win the dispatch
+callback's wait for the scheduling owner's acknowledgment. The registry
+treated that error as a rejected claim and revoked the session, reporting
+lost instead of canceled. A barrier test delayed Started until shutdown
+and reproduced the problem without gRPC. Separating owner exit from task
+cancellation fixes the ordering. Both commands then passed (600 and 100
+runs respectively) without timeout or assertion changes.
+
+```powershell
+go test -race -count=200 '-cpu=1,4,14' -run '^TestDistributedShutdown$' ./cmd/coordinator
+go test -race -count=100 -run '^TestShutdownDrainsLateStart$' ./internal/workflow
+```
+
+The PostgreSQL wrong-mode regression also failed before the fix. A local
+startup advanced an unfinished distributed run from revision 2 to 3 before
+returning an error. Mode checks now precede reconciliation.
+
+### Final recovery checks
+
+Use the same local setup, free ports 8080 and 9090 and run from the root.
+Timings include process termination and polling. Both experiments used
+independent Go processes and one forced worker kill per measured run.
+
+```powershell
+$env:DWE_TRIALS = '20'
+go test -count=1 -v ./internal/postgres -run '^Test(WorkerRecovery|CounterCrashRecovery)$'
+Remove-Item Env:DWE_TRIALS
+go test ./internal/postgres -run '^$' -bench '^BenchmarkRecovery$' -benchmem -benchtime=1x -count=3
+```
+
+| Elapsed from kill, ms | P50 | P95 |
+| --- | ---: | ---: |
+| Worker loss detected, 600 ms lease | 8.40 | 17.50 |
+| Replacement running | 627.05 | 684.83 |
+| Replacement task completed | 1484.82 | 1630.19 |
+| Workflow completed | 1510.39 | 1654.85 |
+| Post-counter-commit loss detected, 900 ms lease | 11.57 | 13.27 |
+| Counter workflow completed | 878.51 | 920.78 |
+
+All 20 eligible runs recovered after worker loss during an 850 ms wait.
+All 20 stale database results were rejected. The counter experiment
+recovered 20/20 runs with 40 attempts, 20 increments, 20 receipt replays
+and 20 rejected stale RPCs. These are observations for explicitly retryable
+tasks, with no reliability guarantee outside these workloads.
+
+The [restore benchmark](../internal/postgres/benchmark_test.go) opens the
+store, checks migrations and restores 20 finished and four pending runs of
+eight no-ops each. Setup and waiting for resumed work are outside the timer.
+Three single-iteration samples took 99.70, 90.92 and 210.75 ms, allocating
+728864, 727552 and 722544 bytes with 7351, 7354 and 7319 allocations.
+The spread and sample count preclude a performance comparison.
+
+An isolated Compose project with a fresh database volume used API port
+18080 and database port 55448. Two workers completed the branching and
+SDK examples. After scaling to three, all four Prometheus targets were
+up. Killing the worker on the middle task of `recovery.json` produced
+attempt counts 1, 2, 1 and one recovered workflow. Grafana reported a
+healthy data source. All 36 expressions from 14 panels executed successfully.
+The standalone in-memory demo also verified failure on loss without retry
+permission. Compose shutdown retained the database volume.
 
 ## Future performance and reliability measurements
 

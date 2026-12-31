@@ -132,7 +132,7 @@ kubectl --context kind-dwe8 -n dwe create --dry-run=server --validate=strict -f 
 kubectl --context kind-dwe8 -n dwe apply --dry-run=server -k .
 ```
 
-Use the local kind kubeconfig from the [local setup](../README.md#local-kubernetes-in-vs-code)
+Use the local kind kubeconfig from the [local setup](../docs/runbook.md#local-kubernetes-in-vs-code)
 for dry runs. Tests mock the AWS provider and run plan-only assertions.
 Placeholder ECR addresses validate structure only. Never deploy that render.
 
@@ -288,7 +288,7 @@ kubectl -n dwe port-forward svc/grafana 13000:3000
 
 Close any local forwards first. Check [targets](http://127.0.0.1:19091/targets)
 and [Grafana](http://127.0.0.1:13000/d/dwe-overview) as admin. Use the
-[local clipboard retrieval](../README.md#local-kubernetes-in-vs-code)
+[local clipboard retrieval](../docs/runbook.md#local-kubernetes-in-vs-code)
 with the **EKS** kubeconfig, then clear the clipboard. Return to the
 main terminal. Confirm the two worker IDs match these pods.
 
