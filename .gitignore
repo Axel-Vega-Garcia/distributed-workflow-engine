@@ -43,6 +43,7 @@ crash*.log
 terraform.rc
 .terraformrc
 /infra/aws/artifacts/
+/infra/aws/private/
 /infra/aws/override.tf
 /infra/aws/*_override.tf
 

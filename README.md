@@ -12,17 +12,12 @@ in either local or distributed mode. By default, four workflows can run
 at once with four task slots each. Both limits are configurable. Use Go 1.24+
 for either mode. Local mode is the default and requires no worker processes.
 
-## AWS benchmark proposal
+## AWS configuration (undeployed)
 
-[Infrastructure, prices and Windows runbook](infra/README.md) covers
-the Terraform configuration in `infra/aws` and EKS overlay in `infra/k8s`.
-The proposed four-hour benchmark uses two EC2 nodes, one coordinator,
-private PostgreSQL and two ECR repositories. Estimated fixed cost is
-**$0.87** in us-east-1 plus variable usage. This configuration has only
-been checked offline and on local infrastructure. Provisioning requires
-separate approval. HTTP, gRPC and monitoring remain trusted-network
-interfaces accessed through port forwards. The root Kustomization still
-deploys local PostgreSQL. Never use it on EKS.
+The [Terraform and EKS configuration](infra/README.md) was implemented and
+validated with mock plans and local Kubernetes dry runs. Cloud deployment
+was canceled. No AWS resources were provisioned. Docker Compose and
+single-node kind are the verified deployment options.
 
 ## Monitoring stack in VS Code
 
@@ -828,7 +823,6 @@ latency measurement limitations, and the longer CPU comparison.
 | 6. Operations | Package services with Docker, expose Prometheus metrics, and provision Grafana dashboards. |
 | 7. Durable workflow performance | Profile persistence and reduce writer round trips and snapshot allocations. |
 | 8. Local Kubernetes | Scale independent pods and verify recovery against persistent storage. |
-| 9. AWS preparation (current) | Validate Terraform, estimate costs and prepare a two-node EKS benchmark. |
-| 10. Approved cloud experiment | Verify placement and recovery, measure performance, then audit teardown. |
+| 9. AWS preparation | Validate Terraform, estimate costs and prepare a two-node EKS benchmark. |
 
 See [AGENTS.md](AGENTS.md) for design boundaries and testing conventions.

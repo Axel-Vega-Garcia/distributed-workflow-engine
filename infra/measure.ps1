@@ -2,7 +2,7 @@
 $ErrorActionPreference = "Stop"
 $d = terraform "-chdir=$PSScriptRoot/aws" output -json deployment | ConvertFrom-Json
 if ($LASTEXITCODE -or $d.cluster -notmatch '^dwe-bench-[a-z][a-z0-9]{2,11}$') { throw "Missing benchmark state" }
-$dir = Join-Path $PSScriptRoot "aws/artifacts"
+$dir = Join-Path $PSScriptRoot "aws/private/artifacts"
 $config = Join-Path $dir "$($d.cluster).kubeconfig"
 function Invoke-BenchmarkKubectl {
     kubectl --kubeconfig $config --context $d.cluster -n dwe @args

@@ -1,9 +1,9 @@
 # Two-node AWS benchmark
 
-**Review stage only.** No cloud resources have been created. Stop after
-validation and, with a dedicated authorized account, a read-only plan.
-Provisioning and the later timed experiment need separate explicit approval.
-These procedures assume a single operator, disposable test data and a
+**Deployment canceled.** The Terraform and Kubernetes configuration was
+validated offline and on local infrastructure. No AWS resources were
+provisioned. The cloud commands below are reference material only.
+Local use requires no AWS account. These procedures assume a single operator, disposable test data and a
 dedicated AWS sandbox account. Never use the Shoulder profile, backend,
 VPC, cluster, roles, repositories, workloads or data.
 
@@ -117,14 +117,13 @@ Stopping RDS alone still incurs storage costs.
 
 Use PowerShell from the repository root in VS Code. Install Terraform
 1.14.3, Python 3.11+, kubectl compatible with EKS 1.36, Docker Desktop
-(Linux amd64) and AWS CLI v2 for authenticated steps. On this workstation
-Terraform was downloaded and checksum-verified under `$env:TEMP\dwe9tools`.
+(Linux amd64) and AWS CLI v2 for authenticated steps. Use tools installed on PATH.
 Use one PowerShell session unless specified.
 
 ```powershell
-$env:Path = "$env:TEMP\dwe9tools;$env:Path"
+& ./infra/prepare.ps1
 terraform -chdir=infra/aws fmt -check -recursive
-terraform -chdir=infra/aws init -backend=false -lockfile=readonly
+terraform -chdir=infra/aws init -lockfile=readonly
 terraform -chdir=infra/aws validate
 terraform -chdir=infra/aws test
 python -m unittest discover -s infra -v
@@ -152,22 +151,42 @@ that cannot be limited by resource name. No AWS keys belong in Terraform.
 ```powershell
 $env:AWS_PROFILE = 'dwe-sandbox'
 $env:AWS_REGION = 'us-east-1'
-aws sso login --profile dwe-sandbox
-aws sts get-caller-identity
-aws eks describe-cluster-versions --cluster-versions 1.36
-aws rds describe-orderable-db-instance-options --engine postgres --db-instance-class db.t4g.micro --query "OrderableDBInstanceOptions[?starts_with(EngineVersion,'17.')].EngineVersion"
-Copy-Item infra/aws/terraform.tfvars.example infra/aws/terraform.tfvars -ErrorAction Stop
-code --wait infra/aws/terraform.tfvars
-terraform -chdir=infra/aws workspace show
-terraform -chdir=infra/aws plan -out=review.tfplan
-terraform -chdir=infra/aws show review.tfplan
+# Requires a separately configured, authorized sandbox profile.
+aws sts get-caller-identity --profile dwe-sandbox
+if ($LASTEXITCODE) { throw "Sign in before proceeding" }
 ```
 
-Set the verified account, unique suffix and actual static egress IPv4 /32.
+Confirm the dedicated account and role locally before using the following
+queries. Check actual headroom against current usage, including four free
+Standard On-Demand vCPUs. A successful plan cannot verify permission to
+create or destroy every resource.
+
+```powershell
+aws ec2 describe-instance-type-offerings --location-type availability-zone --filters "Name=instance-type,Values=t3.medium" "Name=location,Values=us-east-1a"
+foreach ($service in 'eks','ec2','vpc','rds') {
+    aws service-quotas list-service-quotas --service-code $service --query "Quotas[].[QuotaName,Value]" --output table
+}
+aws eks describe-cluster-versions --cluster-versions 1.36
+aws rds describe-orderable-db-instance-options --engine postgres --db-instance-class db.t4g.micro --query "OrderableDBInstanceOptions[?starts_with(EngineVersion,'17.')].EngineVersion"
+$inputFile = 'infra/aws/private/benchmark.tfvars'
+if (!(Test-Path $inputFile)) { Copy-Item infra/aws/terraform.tfvars.example $inputFile }
+code --wait $inputFile
+if ((terraform -chdir=infra/aws workspace show) -ne 'default') { throw "Wrong workspace" }
+terraform -chdir=infra/aws plan -input=false -var-file=private/benchmark.tfvars -out=private/review.tfplan
+if ($LASTEXITCODE) { throw "Plan failed" }
+terraform -chdir=infra/aws show private/review.tfplan
+```
+
+In the editor set the verified account_id, unique suffix and actual static
+egress IPv4 /32 as admin_cidr following terraform.tfvars.example. Keep
+the suffix unchanged for the lifetime of the experiment.
 Check node offerings and quotas in us-east-1a, availability of us-east-1b
 and private DNS, plus EKS add-on compatibility. Expect only new benchmark
 resources and no changes to existing objects. Reject collisions. Terraform
-uses local state in infra/aws. Protect the directory on encrypted storage,
+uses local state at `infra/aws/private/terraform.tfstate`. The Windows
+preparation script restricts a new private directory to the current user
+and SYSTEM. It stops if it detects legacy state. Never switch backends
+mid-run or lose the state file. Protect the directory on encrypted storage,
 restrict ACLs, avoid cloud sync, use one writer and securely back up state
 until teardown is verified. State, backups and saved plans can contain
 sensitive values even when outputs are redacted. Only the provider lock
@@ -180,18 +199,18 @@ The commands below are a proposed procedure and were not run during
 Milestone 9. Review a new plan if configuration, state, caller or network
 has changed. Confirm the approval includes costs, publication of the two
 private images, benchmark workload and eventual destruction of this exact
-stack. Require a clean reviewed Git revision. Use a terminal without
-transcripts or credential debugging. Stop on any nonzero native exit code.
+stack. Build from a reviewed revision with unchanged application inputs.
+Use a terminal without transcripts or credential debugging. Stop on any nonzero native exit code.
 
 ### Provision and publish
 
 ```powershell
-terraform -chdir=infra/aws apply review.tfplan
+terraform -chdir=infra/aws apply private/review.tfplan
 if ($LASTEXITCODE) { throw "Provisioning incomplete. Inspect state before retrying." }
 $d = terraform -chdir=infra/aws output -json deployment | ConvertFrom-Json
 $account = aws sts get-caller-identity --query Account --output text
 if (!$account -or $account -ne $d.account -or $d.cluster -notmatch '^dwe-bench-[a-z][a-z0-9]{2,11}$') { throw "Wrong deployment" }
-$dir = Join-Path (Get-Location) 'infra/aws/artifacts'
+$dir = Join-Path (Get-Location) 'infra/aws/private/artifacts'
 New-Item -ItemType Directory -Force $dir | Out-Null
 $env:KUBECONFIG = Join-Path $dir "$($d.cluster).kubeconfig"
 aws eks update-kubeconfig --region $d.region --name $d.cluster --alias $d.cluster --kubeconfig $env:KUBECONFIG
@@ -199,7 +218,8 @@ kubectl --context $d.cluster get nodes -o wide
 kubectl --context $d.cluster -n kube-system get pods
 aws eks describe-addon --cluster-name $d.cluster --addon-name vpc-cni --query addon.configurationValues
 $tag = git rev-parse HEAD
-if (!$tag -or (git status --porcelain)) { throw "Use a reviewed clean revision" }
+if (!$tag -or (git status --porcelain -- Dockerfile .dockerignore cmd internal api go.mod go.sum)) { throw "Review the image inputs" }
+$tag | Set-Content -Encoding ascii "$dir/release-tag.txt"
 $registry = "$account.dkr.ecr.us-east-1.amazonaws.com"
 aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin $registry
 if ($LASTEXITCODE) { throw "Registry login failed" }
@@ -259,7 +279,7 @@ Replace the example suffix by the reviewed one.
 ```powershell
 $env:AWS_PROFILE = 'dwe-sandbox'
 $env:AWS_REGION = 'us-east-1'
-$env:KUBECONFIG = "$PWD\infra\aws\artifacts\dwe-bench-demo01.kubeconfig"
+$env:KUBECONFIG = "$PWD\infra\aws\private\artifacts\dwe-bench-demo01.kubeconfig"
 kubectl config current-context
 kubectl -n dwe port-forward svc/coordinator 18080:8080
 kubectl -n dwe port-forward svc/prometheus 19091:9090
@@ -296,6 +316,37 @@ This is a plan for future measurements. No EC2 throughput has been measured.
 
 ## Teardown after the approved experiment
 
+### Emergency restart from a new terminal
+
+Budget four hours maximum from the start of provisioning, including
+cleanup. Set an independent alarm at three hours and begin teardown then,
+or earlier if blocked. Costs continue until AWS removes resources. If
+interrupted, do not start another apply. From the original repository
+root resume the same authorized cleanup using the same account and state.
+
+```powershell
+$env:AWS_PROFILE = 'dwe-sandbox'
+$env:AWS_REGION = 'us-east-1'
+if (!(Test-Path infra/aws/private/terraform.tfstate)) { throw "Locate original state before continuing" }
+if ((terraform -chdir=infra/aws workspace show) -ne 'default') { throw "Wrong workspace" }
+aws sts get-caller-identity
+terraform -chdir=infra/aws state list
+$d = terraform -chdir=infra/aws output -json deployment | ConvertFrom-Json
+$dir = Join-Path (Get-Location) 'infra/aws/private/artifacts'
+$env:KUBECONFIG = Join-Path $dir "$($d.cluster).kubeconfig"
+$tag = Get-Content "$dir/release-tag.txt" -ErrorAction Stop
+if ($tag -notmatch '^[a-f0-9]{40}$') { throw "Verify the original release tag" }
+```
+
+If provisioning stopped before outputs, kubeconfig or tag were created,
+compare the caller and resource inventory against the original private
+inputs and Terraform state. Only skip Kubernetes or image cleanup after
+confirming those stages never created anything. In that case start at
+the destroy-plan command below. Never force-unlock a running operation.
+Check for partially created resources outside the state as well.
+
+### Scoped cleanup
+
 This destroys the benchmark database **without a snapshot**. Drain work,
 export any required data, stop forwards and confirm authorization first.
 Use the original working directory, isolated profile, kubeconfig, Terraform
@@ -318,8 +369,9 @@ foreach ($svc in 'coordinator','worker') {
     aws ecr batch-delete-image --repository-name $repo --region us-east-1 --image-ids "imageTag=$tag"
     aws ecr list-images --repository-name $repo --region us-east-1
 }
-terraform -chdir=infra/aws plan -destroy -out=remove.tfplan
-terraform -chdir=infra/aws show remove.tfplan
+terraform -chdir=infra/aws plan -destroy -input=false -var-file=private/benchmark.tfvars -out=private/remove.tfplan
+if ($LASTEXITCODE) { throw "Destroy plan failed" }
+terraform -chdir=infra/aws show private/remove.tfplan
 ```
 
 Check both repositories are empty and every planned deletion belongs to
@@ -327,7 +379,7 @@ this run. Stop on drift, access errors, stale credentials or unexpected
 identifiers. Only after confirming the exact destruction plan:
 
 ```powershell
-terraform -chdir=infra/aws apply remove.tfplan
+terraform -chdir=infra/aws apply private/remove.tfplan
 if ($LASTEXITCODE) { throw "Destruction incomplete" }
 terraform -chdir=infra/aws state list
 aws resourcegroupstaggingapi get-resources --region us-east-1 --tag-filters "Key=Environment,Values=$($d.cluster)"

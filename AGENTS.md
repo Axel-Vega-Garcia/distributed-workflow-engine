@@ -120,11 +120,9 @@ Never delete the namespace, cluster or PVC as routine cleanup.
 
 ## AWS benchmark boundary
 
-Read [the AWS runbook](infra/README.md) before any cloud work. Milestone 9
-stops at validation and plan review. Provisioning, image publishing, cloud
-workloads and destructive operations require separate explicit authorization.
-Use only dedicated account credentials, state and kubeconfig for this
-benchmark. Never use Shoulder resources, state, profiles or networks.
+The [AWS configuration](infra/README.md) is validated and undeployed.
+Cloud deployment was canceled. Keep local verification independent of AWS.
+Do not authenticate, provision resources or publish images for local work.
 Keep secrets, state, plans and artifacts outside Git. Check account and
 project tags before any action and follow the scoped teardown checklist.
 

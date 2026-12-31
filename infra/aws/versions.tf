@@ -1,5 +1,9 @@
 terraform {
   required_version = "= 1.14.3"
+  backend "local" {
+    path          = "private/terraform.tfstate"
+    workspace_dir = "private/workspaces"
+  }
   required_providers {
     aws = {
       source  = "hashicorp/aws"
