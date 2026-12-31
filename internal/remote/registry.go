@@ -48,9 +48,9 @@ type session struct {
 }
 
 type claim struct {
-	key                *pb.AssignmentKey
-	started, canceling bool
-	updates            chan update // at most one start and one terminal result
+	key                        *pb.AssignmentKey
+	issued, started, canceling bool
+	updates                    chan update // at most one start and one terminal result
 }
 
 type update struct {
@@ -68,7 +68,7 @@ func (r *Registry) notify() {
 }
 
 func (r *Registry) register(reg *pb.Register) (*session, error) {
-	if strings.TrimSpace(reg.GetWorkerId()) == "" || len(reg.WorkerId) > 128 || reg.Capacity < 1 || reg.Capacity > MaxCapacity || len(reg.TaskTypes) == 0 || len(reg.TaskTypes) > 64 {
+	if strings.TrimSpace(reg.GetWorkerId()) == "" || strings.ContainsRune(reg.WorkerId, 0) || len(reg.WorkerId) > 128 || reg.Capacity < 1 || reg.Capacity > MaxCapacity || len(reg.TaskTypes) == 0 || len(reg.TaskTypes) > 64 {
 		return nil, status.Error(codes.InvalidArgument, "expected worker ID, task types and capacity 1..256")
 	}
 	for _, typ := range reg.TaskTypes {
@@ -181,7 +181,7 @@ func (r *Registry) accept(w *session, event *pb.WorkerEvent) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	c := w.tasks[key.GetAssignmentId()]
-	if c == nil || !proto.Equal(c.key, key) {
+	if c == nil || !c.issued || !proto.Equal(c.key, key) {
 		return false
 	}
 	if completion == nil {
@@ -202,7 +202,7 @@ func (r *Registry) accept(w *session, event *pb.WorkerEvent) bool {
 			return false
 		}
 	case pb.Completion_FAILED:
-		if completion.Error == "" {
+		if completion.Error == "" || strings.ContainsRune(completion.Error, 0) {
 			return false
 		}
 		err = errors.New(completion.Error)
@@ -237,15 +237,10 @@ func (r *Registry) reserve(ctx context.Context, execution string, t workflow.Tas
 			}
 			key := &pb.AssignmentKey{SessionId: w.id, AssignmentId: rand.Text(), ExecutionId: execution, TaskId: t.ID}
 			c := &claim{key: key, updates: make(chan update, 2)}
-			assignment := &pb.Assignment{Key: key, TaskType: t.Type, Name: t.Name, DurationMs: t.DurationMS}
-			select {
-			case w.out <- &pb.CoordinatorEvent{Event: &pb.CoordinatorEvent_Assign{Assign: assignment}}:
-				w.tasks[key.AssignmentId] = c
-				r.next = (i + 1) % len(r.workers)
-				r.mu.Unlock()
-				return w, c, nil
-			default: // Slow stream. Wait for capacity or fail at the deadline.
-			}
+			w.tasks[key.AssignmentId] = c
+			r.next = (i + 1) % len(r.workers)
+			r.mu.Unlock()
+			return w, c, nil
 		}
 		changed := r.changed
 		r.mu.Unlock()
@@ -259,13 +254,34 @@ func (r *Registry) reserve(ctx context.Context, execution string, t workflow.Tas
 	}
 }
 
-func (r *Registry) Dispatch(ctx context.Context, execution string, t workflow.TaskDefinition, report func(workflow.Assignment)) error {
+func (r *Registry) Dispatch(ctx context.Context, execution string, t workflow.TaskDefinition, report func(workflow.Assignment) error) error {
 	w, c, err := r.reserve(ctx, execution, t)
 	if err != nil {
 		return err
 	}
-	a := workflow.Assignment{WorkerID: w.reg.WorkerId, ID: c.key.AssignmentId}
-	report(a)
+	a := workflow.Assignment{WorkerID: w.reg.WorkerId, SessionID: w.id, ID: c.key.AssignmentId}
+	// Never hold the registry lock across a database transaction.
+	err = report(a)
+	r.mu.Lock()
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		delete(w.tasks, c.key.AssignmentId)
+		r.notify()
+		r.mu.Unlock()
+		return err
+	}
+	if w.tasks[c.key.AssignmentId] == c {
+		assignment := &pb.Assignment{Key: c.key, TaskType: t.Type, Name: t.Name, DurationMs: t.DurationMS}
+		select {
+		case w.out <- &pb.CoordinatorEvent{Event: &pb.CoordinatorEvent_Assign{Assign: assignment}}:
+			c.issued = true
+		default:
+			r.removeLocked(w, "assignment queue full")
+		}
+	}
+	r.mu.Unlock()
 	// Built-in work is bounded to five seconds. A silent peer must not keep
 	// claims indefinitely. Expiring a claim retires its entire session.
 	deadline := time.NewTimer(30 * time.Second)
@@ -278,7 +294,9 @@ func (r *Registry) Dispatch(ctx context.Context, execution string, t workflow.Ta
 				return u.err
 			}
 			a.Started = true
-			report(a)
+			if err := report(a); err != nil {
+				return err
+			}
 		case <-done:
 			done = nil
 			r.mu.Lock()
@@ -325,6 +343,9 @@ func (r *Registry) Workers() []WorkerInfo {
 	for _, w := range r.workers {
 		info := WorkerInfo{w.reg.WorkerId, w.id, slices.Clone(w.reg.TaskTypes), w.reg.Capacity, []AssignmentInfo{}}
 		for _, c := range w.tasks {
+			if !c.issued {
+				continue
+			}
 			info.Assignments = append(info.Assignments, AssignmentInfo{c.key.AssignmentId, c.key.ExecutionId, c.key.TaskId, c.started, c.canceling})
 		}
 		out = append(out, info)

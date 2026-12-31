@@ -14,20 +14,43 @@ import (
 
 	pb "github.com/Axel-Vega-Garcia/distributed-workflow-engine/api/worker/v1"
 	"github.com/Axel-Vega-Garcia/distributed-workflow-engine/internal/coordinator"
+	"github.com/Axel-Vega-Garcia/distributed-workflow-engine/internal/postgres"
 	"github.com/Axel-Vega-Garcia/distributed-workflow-engine/internal/remote"
 	"github.com/Axel-Vega-Garcia/distributed-workflow-engine/internal/workflow"
 	"google.golang.org/grpc"
 )
 
 func main() {
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run() error {
+	storage := flag.String("storage", "memory", "memory or postgres (DWE_DATABASE_URL)")
+	migrate := flag.Bool("migrate-only", false, "apply PostgreSQL migrations and exit")
 	mode := flag.String("mode", "local", "local or distributed")
 	addr := flag.String("grpc-addr", "127.0.0.1:9090", "worker listener (loopback IP only)")
 	wait := flag.Duration("worker-wait", 15*time.Second, "maximum wait for a compatible worker slot")
 	limit := flag.Int("max-workflows", coordinator.DefaultLimit, "maximum simultaneous workflows")
 	workers := flag.Int("workers", coordinator.DefaultWorkers, "maximum task handlers per workflow")
 	flag.Parse()
+	var store *postgres.Store
+	if *storage == "postgres" {
+		var err error
+		store, err = postgres.Open(os.Getenv("DWE_DATABASE_URL"))
+		if err != nil {
+			return err
+		}
+		defer store.Close()
+		if *migrate {
+			return nil
+		}
+	} else if *storage != "memory" || *migrate {
+		return errors.New("use -storage memory or -storage postgres; migrations require postgres")
+	}
 	if *limit < 1 || *workers < 1 {
-		log.Fatal("-max-workflows and -workers must be positive")
+		return errors.New("-max-workflows and -workers must be positive")
 	}
 	var manager *workflow.Manager
 	var registry *remote.Registry
@@ -37,28 +60,33 @@ func main() {
 		manager = workflow.NewManagerWithWorkers(coordinator.DemoEngine(), *limit, *workers)
 	case "distributed":
 		if *wait <= 0 || !remote.Loopback(*addr) {
-			log.Fatal("use a loopback IP:port and a positive -worker-wait")
+			return errors.New("use a loopback IP:port and a positive -worker-wait")
 		}
 		var err error
 		rpc, err = net.Listen("tcp", *addr)
 		if err != nil {
-			log.Fatal(err)
+			return err
 		}
+		defer rpc.Close()
 		registry = remote.NewRegistry(*wait)
 		manager = workflow.NewDistributedManager(coordinator.DemoEngine(), *limit, *workers, registry)
 	default:
-		log.Fatal("-mode must be local or distributed")
+		return errors.New("-mode must be local or distributed")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	listener, err := net.Listen("tcp", "127.0.0.1:8080")
 	if err != nil {
-		log.Fatal(err)
+		return err
+	}
+	defer listener.Close()
+	if store != nil {
+		if err := manager.Restore(store); err != nil {
+			return err
+		}
 	}
 	log.Printf("Starting coordinator on %s", listener.Addr())
-	if err := serveWithWorkers(ctx, listener, manager, rpc, registry); err != nil {
-		log.Fatal(err)
-	}
+	return serveWithWorkers(ctx, listener, manager, rpc, registry)
 }
 
 func serve(ctx context.Context, listener net.Listener, manager *workflow.Manager) error {

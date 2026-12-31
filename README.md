@@ -6,10 +6,100 @@ when a worker crashes, a request times out, or a coordinator restarts.
 We implement the scheduler and execution engine in Go. The distributed mode
 uses gRPC and Protocol Buffers to reach independent worker processes.
 
-The coordinator accepts workflows over HTTP, runs them in memory, and
-exposes live status and cancellation. By default, four workflows can run
+The coordinator accepts workflows over HTTP and exposes live status and
+cancellation. Storage defaults to memory. Use `-storage postgres` for recovery
+in either local or distributed mode. By default, four workflows can run
 at once with four task slots each. Both limits are configurable. Use Go 1.24+
 for either mode. Local mode is the default and requires no worker processes.
+
+## Durable execution with PostgreSQL
+
+Use Docker Compose and PowerShell for development. The [Compose service](compose.yaml)
+starts only PostgreSQL 17, bound to loopback, with a named data volume. See
+[.env.example](.env.example) for the variable names. Choose a random URL-safe
+password on first setup and keep it in a password manager. Reuse it with the
+same volume. The Go binaries read the process environment directly.
+
+```powershell
+$env:DWE_DB_PASSWORD = [Net.NetworkCredential]::new('', (Read-Host 'Database password' -AsSecureString)).Password
+$env:DWE_DB_PORT = '55432'
+docker compose up -d --wait
+$env:DWE_DATABASE_URL = "postgres://workflow:$($env:DWE_DB_PASSWORD)@127.0.0.1:$($env:DWE_DB_PORT)/workflow?sslmode=disable"
+go run ./cmd/coordinator -storage postgres -migrate-only
+go run ./cmd/coordinator -storage postgres -mode distributed -worker-wait 30s
+```
+
+Start each worker in its own terminal with `go run ./cmd/worker -id w1`
+and `go run ./cmd/worker -id w2`. Use the [distributed demo](#distributed-windows-demo)
+submission and status commands below. For local handlers, start the coordinator
+with just `-storage postgres`. Ctrl+C requests cancellation and drains work.
+Stop the database with `docker compose down` to retain its volume.
+
+### Reproduce coordinator recovery
+
+Stop any coordinator and leave PostgreSQL running. The tests create and drop
+random schemas using a test role with schema creation privileges. Use a
+development database only. The URL must point directly at PostgreSQL.
+
+```powershell
+$env:DWE_TEST_DATABASE_URL = $env:DWE_DATABASE_URL
+go test -count=1 ./internal/postgres
+$env:DWE_PROCESS_TESTS = '1'
+go test -count=1 -v ./internal/postgres -run '^TestCoordinatorCrash$'
+Remove-Item Env:DWE_PROCESS_TESTS
+```
+
+The [process test](internal/postgres/restart_test.go) builds both binaries,
+uses ports 8080 and 9090 and kills the coordinator without a graceful drain.
+First it runs a chain with only a `noop` worker. After restart a `work` worker
+joins and the unassigned second task can run. Next it kills the coordinator
+during an assigned five-second task. The second restart must report that task
+as lost, skip its dependent and preserve both workflows' first completions.
+The test checks assignment IDs, timestamps and database history.
+
+### What commits and what can resume
+
+The [pgx store](internal/postgres/store.go) applies ordered, embedded
+[SQL migrations](internal/postgres/migrations) on opening the database.
+`-migrate-only` performs the same check and exits. The schema records applied
+filenames in `schema_migrations`. Add new versions for subsequent changes.
+
+* **Admission** writes an immutable definition per execution, ordered task
+  definitions and dependency edges, the execution, all initial task states
+  and history in one transaction before HTTP 202 or handler dispatch.
+* **Dispatch** commits local running state before handler entry. A remote
+  slot reservation waits for the assignment ID, worker and session to commit
+  before the registry sends it. A start acknowledgment advances that claim.
+* **Results** commit the task outcome, assignment outcome, newly ready tasks,
+  workflow status and associated events together. The scheduler holds its
+  per-run lock until commit. Readers see committed snapshots and dependents
+  cannot dispatch early. Revision checks, prior states, unique claims and
+  session checks reject stale or duplicate results. Transactions end before
+  handler calls and worker communication.
+* **Cancellation** persists the request before signaling workers and returning
+  202. Outcomes and the final status commit as outstanding tasks drain.
+* **Startup** loads history before serving requests. The [manager](internal/workflow/storage.go)
+  rebuilds dependency counts from successes. It resumes eligible pending,
+  ready or unassigned waiting tasks and keeps completed tasks intact. Start
+  with the original execution mode and enough workflow slots for resumable runs.
+  Assigned or running tasks with no durable result become `lost`, including
+  local running tasks. Outstanding unclaimed work is skipped and the run
+  fails unless cancellation already won. A crash between commit and send
+  can therefore lose a task that never ran. No uncertain work is retried.
+
+One session holds a schema-scoped advisory lock and serializes writes.
+Use a fixed schema and a direct connection, without transaction pooling.
+The pool allows two connections. Connect, statement and individual operation
+timeouts are three seconds. Losing the writer requires restart. A failed write
+halts dispatch, cancels in-flight contexts and causes workflow requests to
+return 503. The health endpoint reports process liveness only. Repair the
+database and restart before continuing. A connection loss during commit can
+leave the outcome unknown to the caller. Inspect history before resubmitting.
+
+Every transition incurs a database round trip and snapshot work. History stays
+in memory and is reloaded in full, so startup and storage costs grow with use.
+See the [measured overhead](docs/benchmarks.md). This design provides neither
+coordinator failover nor exactly-once external effects.
 
 ## Distributed Windows demo
 
@@ -100,7 +190,8 @@ This stops one of its own worker processes during the second run.
   of 30 seconds, or two seconds after a cancellation request, evicts the
   entire session and can affect other workflows sharing that worker.
   Cancellation cannot undo completed effects. No retries, heartbeats,
-  durable leases, fencing, exactly-once guarantee or crash recovery exist.
+  durable leases, fencing or exactly-once guarantee exist. Coordinator crash
+  recovery requires PostgreSQL.
 - Ctrl+C on the coordinator cancels active workflows and keeps gRPC available
   while draining, subject to the five-second shutdown deadline. HTTP and
   gRPC use loopback only. The transport is **unauthenticated and unencrypted**
@@ -110,7 +201,7 @@ This stops one of its own worker processes during the second run.
 ### Generate bindings and reproduce benchmarks
 
 The Go modules pin gRPC v1.79.3 for streaming and protobuf v1.36.11 for
-serialization. The remaining modules support these runtimes transitively.
+serialization. PostgreSQL uses pgx v5.8.0.
 On Windows x64, the generation script downloads and verifies protoc 33.5,
 installs protoc-gen-go v1.36.11 and protoc-gen-go-grpc v1.6.1 in a temporary
 tool directory, and regenerates both bindings from the repository root.
@@ -200,7 +291,7 @@ and `fail` (intentional error). The branching example joins two successful
 branches. The failure example skips the blocked task. No user code is executed.
 
 Press Ctrl+C in the first terminal to stop. HTTP shutdown and workflow
-cancellation share a five-second deadline. All history is lost on exit.
+cancellation share a five-second deadline. Memory mode loses history on exit.
 
 ## Workflow API
 
@@ -224,7 +315,7 @@ Workflow errors use `{"error":"..."}`. Malformed JSON, unknown fields or
 nonempty cancellation bodies return 400. Other responses include 404 for
 missing executions, 405 for unsupported methods, 409 for repeated or terminal
 cancellation, 413 above 1 MiB, 422 for invalid definitions or unknown task
-types, 429 when all slots are occupied, and 503 during manager shutdown.
+types, 429 when all slots are occupied, and 503 during shutdown or storage failure.
 There is no waiting queue for excess submissions.
 
 The [manager](internal/workflow/manager.go) owns a context and scheduling
@@ -256,7 +347,8 @@ resolved in declaration order within a release. Concurrent completion order
 can vary. The scheduler takes O(V + E) expected time
 and O(V) additional space. The graph holds no execution state.
 
-One worker executes inline. Larger pools receive task indices over a bounded
+One local worker executes inline in memory mode. Other configurations
+receive task indices over a bounded
 channel and report outcomes on a second channel. The owner reserves a slot
 until it consumes the corresponding result. Each channel can hold every
 outstanding claim, so even cancellation leaves space for the final results.
@@ -278,7 +370,7 @@ keeps dependency decisions local if dispatch later moves across a network.
   Undispatched work and claims canceled before handler entry are skipped.
 - While draining, the workflow remains running with no finish time. The
   owner collects outstanding results and joins workers before publishing
-  the final status. There are no retries or rollbacks. Handlers that ignore
+  the final status. There are no retries or side-effect reversals. Handlers that ignore
   cancellation can keep a run open until process exit. The coordinator
   bounds shutdown waiting to five seconds and cannot force a handler to stop.
 
@@ -318,7 +410,9 @@ go test -race ./...
 
 An empty formatting report means the code is formatted. Run `gofmt -w` on
 any listed files. [GitHub Actions](.github/workflows/ci.yml) checks formatting,
-vet and regular tests. Run race detection locally with a supported toolchain.
+vet, regular tests and the PostgreSQL suite with a service container. Database
+tests skip locally without `DWE_TEST_DATABASE_URL`. The process test also
+requires `DWE_PROCESS_TESTS=1`. Run race detection with a supported toolchain.
 
 To compare 1, 2, 4 and 8 local workers from PowerShell, run
 
@@ -340,8 +434,9 @@ latency measurement limitations, and the longer CPU comparison.
 | 2d. Local execution | Run handlers sequentially with fail-fast errors and cooperative cancellation. |
 | 2e. Execution management | Submit, inspect, and cancel concurrent workflows through a local HTTP API. |
 | 2f. Bounded task concurrency | Dispatch independent tasks to local workers and drain outstanding work on failure. |
-| 3. Distributed workers (current) | Coordinate independent worker sessions over gRPC and detect lost assignments. |
-| 4. Durability and recovery | Persist transitions in PostgreSQL and establish lease, fencing and idempotency semantics before retrying uncertain work. |
+| 3. Distributed workers | Coordinate independent worker sessions over gRPC and detect lost assignments. |
+| 4. Durability and recovery (current) | Commit transitions to PostgreSQL, resume unassigned work and fail uncertain assignments. |
+| 4a. Safe retry design | Define task idempotency, fencing and lease semantics before permitting retries. |
 | 5. Operations | Package services with Docker, expose Prometheus metrics, and build Grafana dashboards. |
 | 6. Cloud deployment | Provision AWS infrastructure with Terraform and run the services on Kubernetes. |
 

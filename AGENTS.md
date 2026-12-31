@@ -23,9 +23,32 @@ Keep transport messages in `api/worker/v1` and domain types in `internal/workflo
 Regenerate both Go bindings with `scripts/generate.ps1` after contract changes.
 Never reassign an uncertain task without an explicit recovery policy.
 
+## Durable execution
+
+Keep memory mode usable without PostgreSQL. In durable mode, use the focused
+`workflow.Store` and a single advisory-lock-owning pgx writer per schema.
+Add versioned SQL under `internal/postgres/migrations`. Preserve immutable
+definitions, ordered edges, execution revisions, task outcomes, assignment
+and session identity, cancellation requests and transition history.
+
+Commit admission before acknowledgment, assignments before sending, and
+results with newly ready tasks and terminal outcomes before publication.
+Keep handlers and worker I/O outside transactions. On write failure stop
+dispatch and require restart. Rebuild readiness from committed successes,
+resume only unassigned work and mark uncertain assignments lost. Keep
+recovery fail-fast. Account for serialized write latency and full history
+loading when evaluating changes.
+
+Follow the [PostgreSQL setup and crash demo](README.md#durable-execution-with-postgresql).
+Use isolated schemas via `DWE_TEST_DATABASE_URL` and set `DWE_PROCESS_TESTS=1`
+with ports 8080 and 9090 free for the forced-restart test. Run these checks
+with race detection and report skipped integrations explicitly. Keep credentials
+out of source control and logs.
+
+## Future milestones
+
 The following responsibilities describe future milestones.
 
-- PostgreSQL will persist workflow and task state for restart recovery.
 - Durable leases, fencing and idempotency will govern retries and recovery.
 - Docker, Kubernetes, Terraform, and AWS will support deployment. Prometheus
   and Grafana will support monitoring.

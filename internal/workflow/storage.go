@@ -1,0 +1,190 @@
+package workflow
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"slices"
+	"time"
+)
+
+// Store commits a whole scheduling decision, including any newly ready tasks.
+// Implementations must reject changes against a stale revision.
+type Store interface {
+	Create(Definition, Execution, bool) error
+	Commit(before, after Execution) error
+	Load() ([]StoredRun, error)
+}
+
+type StoredRun struct {
+	Definition  Definition
+	Run         Execution
+	Distributed bool
+}
+
+var ErrStorage = errors.New("durable storage unavailable; restart coordinator after repair")
+
+// A journal is used only under the execution lock. The scheduler stages
+// changes privately; the next dispatch and snapshot both wait for Commit.
+type journal struct {
+	manager   *Manager
+	committed Execution
+}
+
+func copyRun(run Execution) Execution {
+	run.Tasks = slices.Clone(run.Tasks)
+	return run
+}
+
+func (m *Manager) fail(err error) error {
+	if m.failed.CompareAndSwap(false, true) {
+		log.Printf("durability failure; halting dispatch: %v", err)
+		m.halt()
+	}
+	return ErrStorage
+}
+
+func (m *Manager) StorageFailed() bool { return m.failed.Load() }
+
+func (j *journal) save(run *Execution) error {
+	m := j.manager
+	if m.StorageFailed() {
+		*run = copyRun(j.committed)
+		return ErrStorage
+	}
+	run.Revision = j.committed.Revision + 1
+	if err := m.store.Commit(j.committed, *run); err != nil {
+		*run = copyRun(j.committed)
+		return m.fail(err)
+	}
+	j.committed = copyRun(*run)
+	return nil
+}
+
+func (s *scheduler) persist() error {
+	if s.journal == nil {
+		return nil
+	}
+	return s.journal.save(s.run)
+}
+
+// Restore attaches an exclusively owned store before the manager serves
+// requests. Reconcile every unfinished run before launching any work.
+func (m *Manager) Restore(store Store) error {
+	if m.store != nil || len(m.records) != 0 {
+		return errors.New("restore requires a fresh manager")
+	}
+	records, err := store.Load()
+	if err != nil {
+		return err
+	}
+	m.store = store
+	m.root, m.halt = context.WithCancel(context.Background())
+	type plan struct {
+		d Definition
+		s *scheduler
+		r *managedRun
+	}
+	var plans []plan
+	for _, rec := range records {
+		run := rec.Run
+		r := &managedRun{run: &run}
+		m.records[run.ID] = r
+		m.order = append(m.order, r)
+		if run.Status != WorkflowRunning && run.Status != WorkflowPending {
+			continue
+		}
+		g, err := m.engine.validate(rec.Definition)
+		if err != nil {
+			return fmt.Errorf("execution %s: %w", run.ID, err)
+		}
+		r.journal = &journal{manager: m, committed: copyRun(run)}
+		s := resume(g, &run)
+		s.journal = r.journal
+		if err := s.persist(); err != nil {
+			return err
+		}
+		if run.Status != WorkflowRunning {
+			continue
+		}
+		if rec.Distributed != (m.dispatcher != nil) {
+			return fmt.Errorf("execution %s requires its original execution mode", run.ID)
+		}
+		plans = append(plans, plan{rec.Definition, s, r})
+	}
+	if len(plans) > m.limit {
+		return fmt.Errorf("recovery requires -max-workflows of at least %d", len(plans))
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, p := range plans {
+		m.launch(p.d, p.s, p.r)
+	}
+	return nil
+}
+
+// Assigned and running tasks crossed the side-effect boundary. Waiting tasks
+// have no committed assignment and can safely reenter the ready queue.
+func resume(g *Graph, run *Execution) *scheduler {
+	now := time.Now()
+	s := &scheduler{graph: g, run: run, remaining: make([]int, len(g.nodes))}
+	uncertain := false
+	for i := range run.Tasks {
+		t := &run.Tasks[i]
+		switch t.Status {
+		case TaskRunning, TaskAssigned:
+			t.Status = TaskLost
+			t.FinishedAt = now
+			t.ErrorMessage = "coordinator restarted; task outcome uncertain"
+			uncertain = true
+		case TaskSucceeded:
+			s.succeeded++
+		case TaskFailed, TaskLost, TaskCanceled, TaskSkipped:
+			uncertain = true
+		}
+	}
+	run.Status = WorkflowRunning
+	if uncertain || run.ErrorMessage != "" || !run.CancelRequestedAt.IsZero() {
+		reason := run.ErrorMessage
+		if reason == "" {
+			reason = "coordinator restarted with uncertain work"
+		}
+		canceled := !run.CancelRequestedAt.IsZero()
+		if canceled {
+			reason = context.Canceled.Error()
+		}
+		for i := range run.Tasks {
+			if run.Tasks[i].Status == TaskWaiting {
+				run.Tasks[i].Status = TaskReady
+			}
+		}
+		s.stop(errors.New(reason), canceled)
+		return s
+	}
+	if run.StartedAt.IsZero() {
+		run.StartedAt = now
+	}
+	for i, n := range g.nodes {
+		t := &run.Tasks[i]
+		if t.Status == TaskSucceeded {
+			continue
+		}
+		for _, dep := range n.dependencies {
+			if run.Tasks[g.index[dep]].Status != TaskSucceeded {
+				s.remaining[i]++
+			}
+		}
+		if s.remaining[i] == 0 {
+			t.Status = TaskReady
+			if t.ReadyAt.IsZero() {
+				t.ReadyAt = now
+			}
+			s.ready = append(s.ready, i)
+		} else {
+			t.Status = TaskPending
+		}
+	}
+	s.finish(now)
+	return s
+}

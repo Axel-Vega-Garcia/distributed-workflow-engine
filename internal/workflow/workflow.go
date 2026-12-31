@@ -47,14 +47,16 @@ const (
 // Execution holds the state of one workflow run. Start and finish times
 // remain zero until the corresponding events occur.
 type Execution struct {
-	ID           string          `json:"id"`
-	WorkflowID   string          `json:"workflow_id"`
-	Status       WorkflowStatus  `json:"status"`
-	CreatedAt    time.Time       `json:"created_at"`
-	StartedAt    time.Time       `json:"started_at"`
-	FinishedAt   time.Time       `json:"finished_at"`
-	ErrorMessage string          `json:"error_message,omitempty"`
-	Tasks        []TaskExecution `json:"tasks,omitempty"`
+	Revision          int64           `json:"-"`
+	CancelRequestedAt time.Time       `json:"cancel_requested_at,omitzero"`
+	ID                string          `json:"id"`
+	WorkflowID        string          `json:"workflow_id"`
+	Status            WorkflowStatus  `json:"status"`
+	CreatedAt         time.Time       `json:"created_at"`
+	StartedAt         time.Time       `json:"started_at"`
+	FinishedAt        time.Time       `json:"finished_at"`
+	ErrorMessage      string          `json:"error_message,omitempty"`
+	Tasks             []TaskExecution `json:"tasks,omitempty"`
 }
 
 // TaskExecution is identified by the pair (WorkflowExecutionID, TaskID).
@@ -62,6 +64,7 @@ type TaskExecution struct {
 	WorkflowExecutionID string     `json:"workflow_execution_id"`
 	TaskID              string     `json:"task_id"`
 	WorkerID            string     `json:"worker_id,omitempty"`
+	SessionID           string     `json:"session_id,omitempty"`
 	AssignmentID        string     `json:"assignment_id,omitempty"`
 	AssignedAt          time.Time  `json:"assigned_at,omitzero"`
 	Status              TaskStatus `json:"status"`

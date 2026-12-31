@@ -1,0 +1,19 @@
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: workflow
+      POSTGRES_USER: workflow
+      POSTGRES_PASSWORD: ${DWE_DB_PASSWORD:?set DWE_DB_PASSWORD first}
+    ports:
+      - "127.0.0.1:${DWE_DB_PORT:-55432}:5432"
+    volumes:
+      - workflow-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U workflow -d workflow"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  workflow-data:

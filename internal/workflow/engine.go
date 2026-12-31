@@ -38,11 +38,19 @@ func (e Engine) RunWithWorkers(ctx context.Context, id string, d Definition, wor
 }
 
 func (e Engine) validate(d Definition) (*Graph, error) {
+	// PostgreSQL text columns cannot represent NUL. Reject invalid input
+	// before admission so it cannot trigger a durable storage failure.
+	if strings.ContainsRune(d.ID, 0) || strings.ContainsRune(d.Name, 0) {
+		return nil, errors.New("workflow ID and name cannot contain NUL")
+	}
 	g, err := NewGraph(d)
 	if err != nil {
 		return nil, err
 	}
 	for _, task := range d.Tasks {
+		if strings.ContainsRune(task.ID, 0) || strings.ContainsRune(task.Name, 0) || strings.ContainsRune(task.Type, 0) {
+			return nil, errors.New("task ID, name and type cannot contain NUL")
+		}
 		if task.DurationMS > 5000 || (task.DurationMS != 0 && task.Type != "work") {
 			return nil, fmt.Errorf("task %q: duration_ms is only supported for work and cannot exceed 5000", task.ID)
 		}
@@ -59,6 +67,7 @@ type result struct {
 	status   TaskStatus
 	err      error
 	progress *Assignment
+	ack      chan error
 }
 
 func (e Engine) invoke(ctx context.Context, d Definition, i int) result {
@@ -81,11 +90,11 @@ func (e Engine) invoke(ctx context.Context, d Definition, i int) result {
 // the run lock held. Handler calls and waits for results never hold the lock.
 func (e Engine) execute(ctx context.Context, d Definition, s *scheduler, workers int, mu *sync.RWMutex) error {
 	s.limit = min(workers, len(d.Tasks))
-	if s.limit == 1 && s.dispatcher == nil {
+	if s.limit == 1 && s.dispatcher == nil && s.journal == nil {
 		return e.sequential(ctx, d, s, mu)
 	}
 	poolCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	executionID := s.run.ID
 	// Every job occupies one slot through result consumption. Both channels
 	// therefore have room for every outstanding job, including during drain.
 	jobs := make(chan int, s.limit)
@@ -103,15 +112,30 @@ func (e Engine) execute(ctx context.Context, d Definition, s *scheduler, workers
 				if s.dispatcher == nil {
 					results <- e.invoke(poolCtx, d, i)
 				} else {
-					results <- dispatch(poolCtx, s.dispatcher, s.run.ID, d.Tasks[i], i, results)
+					results <- dispatch(poolCtx, s.dispatcher, executionID, d.Tasks[i], i, results)
 				}
 			}
 		}()
 	}
+	// Even if a commit fails, cancel outstanding calls and wait outside the
+	// run lock. Buffered results and context-aware reservation barriers allow
+	// every claimed task to exit without a receiver.
+	defer func() {
+		cancel()
+		close(jobs)
+		if s.journal != nil && s.journal.manager.StorageFailed() && mu != nil {
+			mu.Unlock()
+			defer mu.Lock()
+		}
+		wg.Wait()
+	}()
 	done := ctx.Done()
 	for s.run.Status == WorkflowRunning {
 		if s.cause == nil && ctx.Err() != nil {
 			s.stop(ctx.Err(), true)
+			if err := s.persist(); err != nil {
+				return err
+			}
 		}
 		// Only dispatch into free slots. Never wait for another result
 		// when both the queue and the set of running tasks are empty.
@@ -121,6 +145,9 @@ func (e Engine) execute(ctx context.Context, d Definition, s *scheduler, workers
 				s.stop(err, false)
 				break
 			}
+			if err := s.persist(); err != nil {
+				return err
+			}
 			jobs <- i
 		}
 		if s.active == 0 {
@@ -128,6 +155,9 @@ func (e Engine) execute(ctx context.Context, d Definition, s *scheduler, workers
 			// has finished or cancellation interrupted dispatch.
 			if s.cause == nil {
 				s.stop(ctx.Err(), true)
+				if err := s.persist(); err != nil {
+					return err
+				}
 			}
 			break
 		}
@@ -162,6 +192,13 @@ func (e Engine) execute(ctx context.Context, d Definition, s *scheduler, workers
 			} else if s.record(r.index, r.status, r.err) != nil {
 				cancel()
 			}
+			err := s.persist()
+			if r.ack != nil {
+				r.ack <- err
+			}
+			if err != nil {
+				return err
+			}
 			select {
 			case r = <-results:
 			default:
@@ -169,10 +206,6 @@ func (e Engine) execute(ctx context.Context, d Definition, s *scheduler, workers
 			}
 		}
 	}
-	// All claims have returned. Join the idle workers before publishing
-	// terminal state and releasing the manager's workflow slot.
-	close(jobs)
-	wg.Wait()
 	return s.cause
 }
 

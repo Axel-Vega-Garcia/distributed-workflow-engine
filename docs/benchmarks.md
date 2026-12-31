@@ -380,9 +380,101 @@ Efficiency above 100% in a short trial does not establish superlinear scaling.
 No hardware isolation, network delay injection or multi-host measurement
 was performed. The data supports no claim about production capacity.
 
+## Milestone 4 — PostgreSQL persistence and recovery
+
+Measured on 2026-12-30 with the uncommitted milestone based on `5b90c4d`.
+Go 1.27.5, Windows build 26300, amd64, Intel Core Ultra 7 155U, 14 logical
+processors. PostgreSQL 17.12 (Debian, Docker Desktop) ran on the same host
+with a named volume, loopback TCP port 55439, TLS disabled, fsync and
+synchronous_commit on and 128 MB shared buffers. pgx v5.8.0 used a pool
+of two with one pinned advisory-lock writer, serialized transactions and
+three-second operation deadlines. No hardware isolation or network shaping.
+
+### Verification and reproduction
+
+Follow the [database setup](../README.md#durable-execution-with-postgresql)
+and keep ports 8080 and 9090 free. Each integration test or benchmark creates
+its own schema. Without a test URL, PostgreSQL tests skip.
+
+```powershell
+$env:DWE_TEST_DATABASE_URL = $env:DWE_DATABASE_URL
+$env:DWE_PROCESS_TESTS = '1'
+go test -race -count=1 ./...
+go test -race -count=5 -run 'Test(ConcurrentPersistence|AssignmentRollbackBlocksSend|RollbackStopsDispatch|CancellationPersistence|ReservationRequiresCommit|Pool|Remote|Shutdown|Manager)' ./internal/postgres ./internal/workflow ./internal/remote
+go test -count=1 '-coverpkg=./...' '-coverprofile=coverage.out' ./...
+go tool cover '-func=coverage.out'
+Get-Content coverage.out | Where-Object { $_ -notmatch '/api/worker/v1/' } | Set-Content -Encoding ascii hand.out
+go tool cover '-func=hand.out'
+go test ./internal/postgres -run '^$' -bench '^BenchmarkPersistence$/^(0|20)ms$' -benchtime=20x -count=3
+go test ./internal/postgres -run '^$' -bench '^BenchmarkPersistence$/^250ms$' -benchtime=5x -count=3
+go test ./internal/postgres -run '^$' -bench '^BenchmarkRecovery$' -benchtime=1x -count=3
+```
+
+The uncached JSON test run counted 46 passing top-level tests and 47 passing
+subtests. There were 37 top-level tests outside the database package and nine
+PostgreSQL tests, including the compiled process demonstration. Formatting,
+vet, ordinary tests, race detection and five repetitions of selected race
+tests passed. Cross-package statement coverage was 80.5% overall and 85.7%
+after excluding generated bindings. External binaries built by the process
+test run without coverage or race instrumentation.
+
+Forced coordinator termination after a committed success and before a second
+assignment allowed the chain to finish on restart. A second kill during remote
+work preserved the first success, marked the active assignment lost and
+skipped the last task. Both original first-task assignments and finish times
+survived. Two start events were recorded for those two initial tasks across
+both workflows. These checks exercise specific failure points and do not
+estimate a recovery rate or external side-effect guarantees.
+
+### Local manager comparison
+
+The [benchmarks](../internal/postgres/benchmark_test.go) run one workflow
+at a time, eight independent tasks, two local handler slots and an admission
+limit of eight. Each row reports the median of three trial statistics.
+Trials used 20 workflows for no-ops and 20 ms waits, five for 250 ms waits.
+Setup and Go benchmark calibration are excluded. There was no explicit warm-up.
+Each trial starts with a fresh manager. The timed loop includes submission,
+snapshot polling with `runtime.Gosched`, and collecting the terminal results.
+Throughput counts successful tasks over that interval. Submission is mean
+`Manager.Start` time. Workflow duration is mean wall time per iteration.
+
+| Task | Storage | Submit ms | Workflow ms (range) | Tasks/s | Scheduling P50 / P95 ms | Commit P50 / P95 ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| No-op | Memory | 0.030 | 0.071 (0.026–0.099) | 112,660 | 0 / 0 | — |
+| No-op | PostgreSQL | 13.992 | 164.56 (162.75–164.63) | 48.62 | 69.56 / 159.38 | 8.38 / 13.10 |
+| 20 ms | Memory | 0.027 | 84.61 (83.35–89.84) | 94.55 | 37.72 / 65.52 | — |
+| 20 ms | PostgreSQL | 22.461 | 336.77 (305.82–361.62) | 23.75 | 132.21 / 327.90 | 13.21 / 36.52 |
+| 250 ms | Memory | 0 | 1,003.87 (1,002.49–1,007.60) | 7.97 | 252.85 / 753.87 | — |
+| 250 ms | PostgreSQL | 18.020 | 1,320.09 (1,261.30–1,377.90) | 6.06 | 369.59 / 1,030.66 | 14.37 / 48.50 |
+
+Percentiles use nearest rank per trial. Scheduling measures ready to local
+slot claim, including time queued behind other tasks. The running-state
+commit still precedes the handler. Commit timing covers the full store
+transition call including batch preparation, gate wait and database I/O,
+excluding admission. Each successful run uses one admission and 16 transition
+transactions. Zero samples reflect timer resolution. Polling and snapshot
+allocation add load, and short in-memory timings are particularly noisy.
+These measurements exclude HTTP, gRPC and external worker processes.
+
+PostgreSQL added about 164.49 ms per no-op workflow, 252.16 ms for 20 ms
+waits and 316.22 ms for 250 ms waits. Longer waits reduced the relative
+cost of persistence. The journal compares and copies task state on every
+transition, which adds linear work in the task count per transition.
+
+### Recovery
+
+Each trial seeded 20 completed and four pending workflows, eight no-ops
+each (192 tasks). Opening the store, acquiring ownership, checking migrations,
+loading history, reconciling pending tasks and launching resumed runs took
+130.49, 254.16 and 122.87 ms, a **130.49 ms median**. Seeding, database
+startup, executable launch, listener readiness and waiting for resumed tasks
+to finish are outside the timer. All four resumed runs were checked after
+each trial. This measures manager initialization with a warm database.
+
 ## Future performance and reliability measurements
 
-Multi-machine throughput, application workload latency and recovery remain unmeasured.
+Multi-machine throughput, application workload latency and recovery rates
+under repeated fault injection remain unmeasured.
 
 | Metric | How to measure once the behavior exists |
 | --- | --- |

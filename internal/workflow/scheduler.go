@@ -8,6 +8,7 @@ import (
 // scheduler owns a single run. Graph nodes and execution records both use
 // definition order. Only successful completion releases outgoing edges.
 type scheduler struct {
+	journal       *journal
 	dispatcher    Dispatcher
 	graph         *Graph
 	run           *Execution

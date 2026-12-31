@@ -14,6 +14,23 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+func TestReservationRequiresCommit(t *testing.T) {
+	r := NewRegistry(time.Second)
+	w, err := r.register(&pb.Register{WorkerId: "one", Capacity: 1, TaskTypes: []string{"noop"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = r.Dispatch(t.Context(), "run", workflow.TaskDefinition{ID: "a", Type: "noop"}, func(a workflow.Assignment) error {
+		if a.SessionID != w.id || a.ID == "" || len(w.out) != 0 || len(r.Workers()[0].Assignments) != 0 {
+			t.Fatal("published before commit")
+		}
+		return workflow.ErrStorage
+	})
+	if !errors.Is(err, workflow.ErrStorage) || len(w.out) != 0 || len(w.tasks) != 0 {
+		t.Fatal("unsaved reservation was sent or retained")
+	}
+}
+
 func TestRegistrationAndCorrelation(t *testing.T) {
 	r := NewRegistry(time.Second)
 	if _, err := r.register(nil); status.Code(err) != codes.InvalidArgument {
@@ -27,12 +44,12 @@ func TestRegistrationAndCorrelation(t *testing.T) {
 	if _, err := r.register(reg); status.Code(err) != codes.AlreadyExists {
 		t.Fatal("duplicate ID accepted")
 	}
-	_, c, err := r.reserve(context.Background(), "run", workflow.TaskDefinition{ID: "t", Type: "noop"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	done := make(chan error, 1)
+	go func() {
+		done <- r.Dispatch(context.Background(), "run", workflow.TaskDefinition{ID: "t", Type: "noop"}, func(workflow.Assignment) error { return nil })
+	}()
 	key := (<-w.out).GetAssign().Key
-	if !proto.Equal(key, c.key) {
+	if key.SessionId != w.id || key.ExecutionId != "run" || key.TaskId != "t" {
 		t.Fatal("wrong assignment")
 	}
 	start := &pb.WorkerEvent{Event: &pb.WorkerEvent_Started{Started: key}}
@@ -62,12 +79,15 @@ func TestRegistrationAndCorrelation(t *testing.T) {
 	if len(r.Workers()[0].Assignments) != 1 || !r.accept(w, finish) || r.accept(w, finish) || len(r.Workers()[0].Assignments) != 0 {
 		t.Fatal("incorrect capacity after duplicate")
 	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestCapacityTimeoutAndCancellation(t *testing.T) {
 	r := NewRegistry(20 * time.Millisecond)
 	task := workflow.TaskDefinition{ID: "t", Type: "noop"}
-	err := r.Dispatch(context.Background(), "id", task, func(workflow.Assignment) { t.Fatal("unexpected assignment") })
+	err := r.Dispatch(context.Background(), "id", task, func(workflow.Assignment) error { return errors.New("unexpected assignment") })
 	if err == nil || !strings.Contains(err.Error(), "no available worker") {
 		t.Fatalf("timeout: %v", err)
 	}
@@ -88,7 +108,7 @@ func TestUnconfirmedCancellationRetiresSession(t *testing.T) {
 	defer cancel()
 	result := make(chan error, 1)
 	go func() {
-		result <- r.Dispatch(ctx, "run", workflow.TaskDefinition{ID: "a", Type: "work"}, func(workflow.Assignment) {})
+		result <- r.Dispatch(ctx, "run", workflow.TaskDefinition{ID: "a", Type: "work"}, func(workflow.Assignment) error { return nil })
 	}()
 	timeout := time.After(5 * time.Second)
 	select {

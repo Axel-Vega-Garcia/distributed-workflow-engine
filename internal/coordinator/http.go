@@ -82,7 +82,13 @@ func RoutesWithWorkers(m *workflow.Manager, registry *remote.Registry) http.Hand
 			writeError(w, 405, "method not allowed")
 		})
 	}
-	return mux
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if m.StorageFailed() && r.URL.Path != "/healthz" {
+			managerError(w, workflow.ErrStorage)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
 }
 
 const maxBody = 1 << 20
@@ -106,7 +112,7 @@ func managerError(w http.ResponseWriter, err error) {
 	switch err {
 	case workflow.ErrCapacity:
 		status = http.StatusTooManyRequests
-	case workflow.ErrClosed:
+	case workflow.ErrClosed, workflow.ErrStorage:
 		status = http.StatusServiceUnavailable
 	case workflow.ErrNotFound:
 		status = http.StatusNotFound
