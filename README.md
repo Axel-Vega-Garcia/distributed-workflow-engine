@@ -168,6 +168,14 @@ The [pgx store](internal/postgres/store.go) applies ordered, embedded
 `-migrate-only` performs the same check and exits. The schema records applied
 filenames in `schema_migrations`. Add new versions for subsequent changes.
 
+The coordinator keeps one writer on the session holding the schema lock.
+Admission uses PostgreSQL's implicit transaction for a single insert batch.
+For state changes, pgx sends `BEGIN` alongside the updates. The coordinator
+checks the revision, affected rows and lease results before sending a
+separate `COMMIT`. Both paths wait for PostgreSQL's final response. This
+reduces network waits while preserving one durable decision at a time.
+See the [durable workflow measurements](docs/benchmarks.md#milestone-7--durable-workflow-performance).
+
 * **Admission** writes an immutable definition per execution, ordered task
   definitions and dependency edges, the execution, all initial task states
   and history in one transaction before HTTP 202 or handler dispatch.
@@ -702,8 +710,9 @@ latency measurement limitations, and the longer CPU comparison.
 | 3. Distributed workers | Coordinate independent worker sessions over gRPC and detect lost assignments. |
 | 4. Durability and recovery | Commit transitions to PostgreSQL and restore workflow state. |
 | 5a. Task recovery | Track attempts, heartbeat health, renewable leases, fencing and opt-in retries. |
-| 5b. Idempotent task effects (current) | Commit a counter change and its receipt together and replay the result after a crash. |
-| 6. Operations (current) | Package services with Docker, expose Prometheus metrics, and provision Grafana dashboards. |
-| 7. Cloud deployment | Provision AWS infrastructure with Terraform and run the services on Kubernetes. |
+| 5b. Idempotent task effects | Commit a counter change and its receipt together and replay the result after a crash. |
+| 6. Operations | Package services with Docker, expose Prometheus metrics, and provision Grafana dashboards. |
+| 7. Durable workflow performance (current) | Profile persistence and reduce writer round trips and snapshot allocations. |
+| 8. Cloud deployment | Provision AWS infrastructure with Terraform and run the services on Kubernetes. |
 
 See [AGENTS.md](AGENTS.md) for design boundaries and testing conventions.

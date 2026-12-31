@@ -782,6 +782,190 @@ containers exited with code zero on stop. The database volume was retained.
 These individual injections exercise the supported counter operation
 and retry policy. They cannot establish a general recovery rate.
 
+## Milestone 7 — durable workflow performance
+
+December 31, 2026. Baseline `35c78940bf7eb98857ce2aeea81a2fac6a6248f4`
+plus the new test-only [benchmark](../internal/postgres/durable_benchmark_test.go)
+versus the uncommitted storage changes over that revision. Same Windows
+amd64 laptop, Intel Core Ultra 7 155U, 14 logical processors available,
+Go 1.27.5, pgx 5.8.0 and Docker Desktop as Milestone 6. PostgreSQL 17.12
+on loopback TCP 55439, TLS off, named volume, 128 MB shared buffers,
+fsync and synchronous_commit on. Two pool connections, one pinned writer,
+three-second operation timeout. Each test owns a fresh random schema.
+No global statistics resets, network shaping or host isolation.
+
+### Evidence and design
+
+In a separate four-workflow baseline profile, the process sampled 470 ms
+of CPU over 5.56 s. The writer gate accumulated 15.27 goroutine-seconds
+of blocking. Idle handler goroutines waiting for jobs accumulated 81.15 s.
+These waits overlap. The heap allocation profile attributed 10.56 of
+25.8 MiB (41%) to task snapshot cloning. Profiles include setup and warmup.
+The warmed pgx trace showed three server synchronization responses per
+write decision (BEGIN, statement batch, COMMIT). More local handlers
+cannot overlap those waits on the advisory-lock session.
+
+* Admission now sends the inserts as one implicitly atomic pgx batch and
+  checks the final response. Transitions send BEGIN in the update batch
+  and still require a separate successful COMMIT after all row counts,
+  revision, identity, lease and effect guards pass. A rejected batch is
+  drained and rolled back before releasing the writer. Failed rollback
+  closes the connection. Database-stamped lease values publish after commit.
+* The per-run journal reuses its private task slice on successful writes.
+  It still copies task values under the execution lock, keeping rollback
+  state independent of mutable tasks. Terminal restart reconciliation
+  preserves its pre-commit snapshot for metrics.
+* No change to transaction count, isolation, ownership, locks, retry or
+  effect transactions. The existing update loop already skips unchanged
+  tasks. Primary and unique keys cover the execution, task and assignment
+  lookups. No measured evidence justified new indexes, a second writer or
+  a migration. No SQL plan or server lock-time attribution is claimed.
+  Startup still loads every historical task in one statement for API
+  compatibility. The journal still scans and copies O(tasks) per decision.
+
+### Matched measurements
+
+Local durable manager with the demo engine, default telemetry and logs,
+no HTTP, remote worker, deliberate scrape load or failures. Each sample
+warms one wave, traces a second wave outside the timer, then times eight
+waves. In each wave the manager starts one or four runs back to back,
+waits for all terminal commits and reads each final snapshot once. Five
+samples per workload per version. Values below are column-wise medians
+across the five samples. Arrows go from baseline to working tree.
+
+| Workload per wave | Tasks/s | Change | Mean workflow ms | Scheduling P50 ms | Scheduling P95 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 8 independent no-ops, 1 worker | 128.1 → 214.8 | +67.7% (1.68×) | 62.36 → 37.23 | 28.17 → 17.71 | 58.74 → 32.86 |
+| 16 independent 20 ms waits, 4 workers | 77.83 → 120.5 | +54.8% (1.55×) | 205.5 → 132.8 | 74.19 → 48.97 | 175.44 → 105.99 |
+| 1 root, 30 branches, 1 merge, 4 workers, all no-op | 167.8 → 207.5 | +23.7% (1.24×) | 190.7 → 154.2 | 76.08 → 59.73 | 161.39 → 133.27 |
+| 4 runs × 16 independent no-ops, 4 workers each | 167.0 → 220.1 | +31.8% (1.32×) | 366.2 → 279.7 | 164.77 → 115.04 | 325.14 → 239.87 |
+
+Workflow time starts just before Manager.Start and ends upon return from
+the successful terminal store commit, including admission. Task throughput
+uses whole-wave elapsed time. Scheduling uses nearest-rank percentiles of
+ready-to-assigned timestamps across all tasks in each sample, including
+queued work. This does not measure remote handler startup.
+
+| Workload | Mean ms/transaction | Transactions/task (both) | Syncs/task | CPU % | RSS MiB | Allocated bytes/wave |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| No-op | 3.566 → 2.178 | 2.125 | 6.375 → 4.125 | 12.30 → 20.65 | 64.35 → 63.97 | 139495 → 91697 |
+| Simulated I/O | 5.655 → 2.308 | 2.0625 | 6.188 → 4.062 | 11.26 → 4.52 | 66.05 → 65.06 | 378463 → 182006 |
+| Fork/merge | 2.916 → 2.355 | 2.03125 | 6.094 → 4.031 | 11.28 → 16.80 | 67.39 → 66.77 | 1291837 → 507774 |
+| Four runs | 2.884 → 2.187 | 2.0625 | 6.188 → 4.062 | 12.23 → 13.26 | 67.61 → 66.73 | 1493819 → 710291 |
+
+Transaction means use deltas of the Prometheus writer duration sum and
+count, including admission and synchronous commit, excluding gate wait.
+Syncs count pgx ReadyForQuery responses on the warmed writer, including
+admission. They measure protocol boundaries, not SQL statements or packets.
+CPU is Go test process CPU time divided by elapsed time (100% per core).
+RSS is its end sample. Neither includes PostgreSQL. Short runs and Windows
+accounting granularity make CPU noisy. CPU utilization rose for three
+workloads. Allocation volume fell 34–61% while allocation counts increased
+about 1–2%. RSS changed little.
+
+### Variability and recovery
+
+Baseline throughput ranges in table order were 123.9–146.2, 35.78–92.34,
+142.1–173.6 and 145.9–179.1 tasks/s. Working tree ranges were 195.3–219.2,
+117.1–123.4, 156.8–214.2 and 217.3–223.3. The slow I/O baseline in
+particular warrants caution. Three extra pairs using four waves per
+sample, in AB/BA/AB order, gave median tasks/s of 167.1 → 184.9 (+10.7%),
+108.1 → 117.3 (+8.5%), 169.1 → 161.2 (−4.7%) and 137.6 → 197.9 (+43.8%).
+The size of the gains depends on host load and run order.
+
+BenchmarkRecovery includes connecting, migrations, full history load
+and manager restore for 20 completed and four pending eight-task runs.
+Seeding and waiting for resumed completion are excluded. Five one-iteration
+samples gave a median of 50.42 → 52.63 ms (+4.4%, slower). The three
+additional pairs gave 53.52 → 60.82 ms.
+
+To investigate the reversals, five more alternating pairs isolated fork/merge
+at eight waves and recovery at one iteration. Fork/merge medians were
+175.8 → 209.9 tasks/s (+19.4%), with ranges 167.4–178.1 and 200.2–224.2.
+Recovery medians were 55.01 → 39.53 ms, with overlapping ranges
+39.43–66.76 and 32.72–53.87 ms. The direction changed across samples.
+There is no consistent recovery improvement or regression at this size.
+
+### Reproduction
+
+Use the PostgreSQL setup in the README. From the review working tree,
+build the baseline in a separate directory with only the benchmark added.
+Run the same commands for each version from the repository root.
+
+```powershell
+$env:DWE_TEST_DATABASE_URL = $env:DWE_DATABASE_URL
+$old = Join-Path $env:TEMP ("dwe-base-" + [guid]::NewGuid())
+git worktree add --detach $old 35c7894
+Copy-Item internal/postgres/durable_benchmark_test.go "$old/internal/postgres/"
+function Measure-DurableWorkflows {
+    go test ./internal/postgres -run '^$' -bench '^BenchmarkDurable$' -benchtime=8x -count=5 -benchmem
+    go test ./internal/postgres -run '^$' -bench '^BenchmarkRecovery$' -benchtime=1x -count=5
+}
+Push-Location $old
+Measure-DurableWorkflows
+go test ./internal/postgres -run '^$' -bench '^BenchmarkDurable$/^parallel' -benchtime=8x -o "$env:TEMP\dwe7.test.exe" -blockprofile "$env:TEMP\dwe7.block" -cpuprofile "$env:TEMP\dwe7.cpu" -memprofile "$env:TEMP\dwe7.mem"
+foreach ($p in 'block','cpu','mem') {
+    go tool pprof -top -cum "$env:TEMP\dwe7.test.exe" "$env:TEMP\dwe7.$p"
+}
+go test -c -o "$env:TEMP\dwe7base.test.exe" ./internal/postgres
+Pop-Location
+Measure-DurableWorkflows
+go test -c -o "$env:TEMP\dwe7opt.test.exe" ./internal/postgres
+foreach ($v in 'base','opt','opt','base','base','opt') {
+    & "$env:TEMP\dwe7$v.test.exe" '-test.run=^$' '-test.bench=^BenchmarkDurable$' '-test.benchtime=4x' '-test.benchmem'
+    & "$env:TEMP\dwe7$v.test.exe" '-test.run=^$' '-test.bench=^BenchmarkRecovery$' '-test.benchtime=1x'
+}
+foreach ($v in 'base','opt','opt','base','base','opt','opt','base','base','opt') {
+    & "$env:TEMP\dwe7$v.test.exe" '-test.run=^$' '-test.bench=^BenchmarkDurable$/^fork' '-test.benchtime=8x' '-test.benchmem'
+    & "$env:TEMP\dwe7$v.test.exe" '-test.run=^$' '-test.bench=^BenchmarkRecovery$' '-test.benchtime=1x'
+}
+```
+
+### Regression checks
+
+Formatting, vet, the full ordinary and race suites and five repetitions
+of the targeted race checks passed. The uncached coverage run passed 72
+top-level tests and 62 subtests with no skips (24 top-level and six
+subtests in the PostgreSQL package). Using the Milestone 5b coverage
+commands, statement coverage was 76.5% overall and 81.8% excluding
+generated worker bindings. External process binaries are outside the profile.
+
+Rebuilt both application images and ran the Milestone 6 Compose overlay
+on the retained test volume. The parallel example completed six tasks
+across two workers. Prometheus showed three healthy targets and six
+successes. Grafana's data source check passed, and all 36 queries from
+the 14 provisioned panels executed successfully. Shutdown retained the volume.
+
+The integration suite includes deferred errors at admission and completion,
+two concurrent retrying parents feeding one merge, expired lease races,
+stale revisions, migration of old assignments, cancellation, failed writes,
+restart and effect replay. The commit-failure tests inject constraints
+that let individual statements succeed but fail at the transaction boundary.
+
+With PostgreSQL enabled and ports 8080 and 9090 free, the compiled process
+experiments below passed on the optimized build.
+
+* Killing the worker during an 850 ms task recovered 20/20 workflows.
+  P50/P95 from kill to detection was 3.86/4.63 ms, to replacement running
+  611.33/615.00 ms, to task success 1467.49/1470.39 ms and to workflow
+  success 1475.70/1480.24 ms. The prior success was preserved and all 20
+  stale database results were rejected.
+* Killing after the counter commit recovered 20/20 runs in 893.72/902.56 ms
+  P50/P95. Forty attempts produced 20 increments and 20 replays. All 20
+  stale RPCs were rejected. Detection took 4.05/5.86 ms. This guarantee
+  applies only to the transactionally coordinated counter operation.
+
+```powershell
+$env:DWE_PROCESS_TESTS = '1'
+go test -count=1 ./...
+go test -race -count=1 ./...
+go test -race -count=5 -run 'Test(DeferredCommitFailures|ConcurrentRetryMerge|ConcurrentPersistence|Expired|Lease|Stale|RetryRollback|DurableCancel|CancellationPersistence|CounterConcurrent|CounterCancel|RollbackStops|AssignmentRollback)' ./internal/postgres ./internal/remote
+go test -race -count=5 -run 'Test(Manager|CommittedMetrics|Pool)' ./internal/workflow
+$env:DWE_TRIALS = '20'
+go test -count=1 -v ./internal/postgres -run '^Test(WorkerRecovery|CounterCrashRecovery)$'
+Remove-Item Env:DWE_TRIALS
+```
+
 ## Future performance and reliability measurements
 
 Multi-machine throughput, application workload latency and recovery under

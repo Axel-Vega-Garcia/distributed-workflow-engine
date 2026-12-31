@@ -241,6 +241,99 @@ func TestRollbackStopsDispatch(t *testing.T) {
 	}
 }
 
+// Each statement succeeds. Only the final transaction boundary reports the
+// violation, so checking individual command tags cannot establish durability.
+func TestDeferredCommitFailures(t *testing.T) {
+	t.Run("admission", func(t *testing.T) {
+		s := openTest(t, testURL(t))
+		_, err := s.pool.Exec(t.Context(), `ALTER TABLE task_definitions
+ ADD UNIQUE(execution_id,name) DEFERRABLE INITIALLY DEFERRED`)
+		check(t, err)
+		m := local(t, s, coordinator.DemoEngine())
+		id, err := m.Start(chain()) // both names are empty
+		if id != "" || !errors.Is(err, workflow.ErrStorage) || !m.StorageFailed() || len(m.List()) != 0 {
+			t.Fatalf("admission escaped rollback: %q %v", id, err)
+		}
+		var count int
+		check(t, s.pool.QueryRow(t.Context(), "SELECT count(*) FROM workflow_definitions").Scan(&count))
+		if count != 0 {
+			t.Fatal("partial definition")
+		}
+	})
+	t.Run("completion", func(t *testing.T) {
+		s := openTest(t, testURL(t))
+		// The first task's success and the child's readiness share a revision.
+		_, err := s.pool.Exec(t.Context(), `CREATE FUNCTION reject_ready() RETURNS trigger
+ LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'reject child'; END $$;
+ CREATE CONSTRAINT TRIGGER reject_ready AFTER UPDATE ON task_executions
+ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.task_id='b' AND NEW.status='ready')
+ EXECUTE FUNCTION reject_ready()`)
+		check(t, err)
+		m := local(t, s, coordinator.DemoEngine())
+		id, err := m.Start(chain())
+		check(t, err)
+		waitFor(t, m.StorageFailed)
+		check(t, m.Shutdown(t.Context()))
+		snapshot, _ := m.Get(id)
+		for _, r := range []workflow.Execution{snapshot, loaded(t, s).Run} {
+			if r.Revision != 1 || r.Tasks[0].Status != workflow.TaskRunning || r.Tasks[1].Status != workflow.TaskPending {
+				t.Fatal("uncommitted result published", r)
+			}
+		}
+		if s.owner.Conn().PgConn().TxStatus() != 'I' {
+			t.Fatal("writer left in a transaction")
+		}
+	})
+}
+
+func TestConcurrentRetryMerge(t *testing.T) {
+	s := openTest(t, testURL(t))
+	var attempted sync.Map
+	both := make(chan struct{})
+	var arrived atomic.Int32
+	m := local(t, s, workflow.Engine{"noop": func(ctx context.Context, task workflow.TaskDefinition) error {
+		if task.ID == "merge" {
+			return nil
+		}
+		if _, retry := attempted.LoadOrStore(task.ID, true); !retry {
+			if arrived.Add(1) == 2 {
+				close(both)
+			}
+			select {
+			case <-both:
+				return errors.New("transient")
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		return nil
+	}})
+	d := chain()
+	d.Tasks[1].DependsOn = nil
+	for i := range d.Tasks {
+		d.Tasks[i].Retry = workflow.RetryPolicy{MaxAttempts: 2, Failures: true, InitialMS: 1}
+	}
+	d.Tasks = append(d.Tasks, workflow.TaskDefinition{ID: "merge", Type: "noop", DependsOn: []string{"a", "b"}})
+	id, err := m.Start(d)
+	check(t, err)
+	terminal(t, m, id)
+	r := loaded(t, s).Run
+	if r.Status != workflow.WorkflowSucceeded || r.Tasks[2].Number != 1 {
+		t.Fatal(r)
+	}
+	for _, parent := range r.Tasks[:2] {
+		if parent.Number != 2 || r.Tasks[2].ReadyAt.Before(parent.FinishedAt) {
+			t.Fatal(r)
+		}
+	}
+	var retries int
+	check(t, s.pool.QueryRow(t.Context(), `SELECT count(*) FROM assignments WHERE status='failed'
+ AND attempt_no=1 AND retryable AND retry_at IS NOT NULL`).Scan(&retries))
+	if retries != 2 {
+		t.Fatalf("persisted %d retry decisions", retries)
+	}
+}
+
 func TestSubmissionRollback(t *testing.T) {
 	s := openTest(t, testURL(t))
 	m := local(t, s, coordinator.DemoEngine())

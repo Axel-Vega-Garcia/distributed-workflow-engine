@@ -37,6 +37,13 @@ Keep handlers and worker I/O outside transactions. On write failure stop
 dispatch and require restart. Rebuild readiness from committed successes.
 Account for serialized write latency and full history loading when evaluating changes.
 
+Keep the admission batch atomic and wait for its final synchronization
+response. For transitions, check every guard before sending COMMIT. Drain
+failed batches and roll back before releasing the writer. The journal owns
+its reusable rollback buffer. Never retain or publish borrowed task slices.
+Compare storage changes with the [durable workload suite](docs/benchmarks.md#milestone-7--durable-workflow-performance)
+using isolated schemas and unchanged durability settings.
+
 ## Attempts and automatic recovery
 
 Keep one logical task and an immutable identity for each attempt. Increase

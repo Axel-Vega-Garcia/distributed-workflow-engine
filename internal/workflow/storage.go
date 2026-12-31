@@ -11,7 +11,8 @@ import (
 )
 
 // Store commits a whole scheduling decision, including any newly ready tasks.
-// Implementations must reject changes against a stale revision.
+// Implementations must reject changes against a stale revision. Commit borrows
+// both task slices for the duration of the call and must not retain them.
 type Store interface {
 	Create(Definition, Execution, bool) error
 	Commit(before, after Execution) error
@@ -62,7 +63,12 @@ func (j *journal) save(run *Execution) error {
 		}
 		return m.fail(err)
 	}
-	j.committed = copyRun(*run)
+	// A run's task set is fixed. Keep the rollback buffer private and update
+	// it only after a successful commit, including database-stamped leases.
+	tasks := j.committed.Tasks
+	copy(tasks, run.Tasks)
+	j.committed = *run
+	j.committed.Tasks = tasks
 	return nil
 }
 
@@ -112,8 +118,12 @@ func (m *Manager) Restore(store Store) (failure error) {
 		}
 		r.journal = &journal{manager: m, committed: copyRun(run)}
 		s := resume(g, &run, rec.Definition.Tasks)
-		prior := r.journal.committed
 		s.journal = r.journal
+		var prior Execution
+		if run.Status != WorkflowRunning {
+			// Terminal reconciliation needs the pre-commit observations.
+			prior = copyRun(r.journal.committed)
+		}
 		if err := s.persist(); err != nil {
 			return err
 		}

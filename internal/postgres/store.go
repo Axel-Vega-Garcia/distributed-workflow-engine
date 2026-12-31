@@ -6,9 +6,9 @@ import (
 	"embed"
 	"errors"
 	"fmt"
-	"github.com/Axel-Vega-Garcia/distributed-workflow-engine/internal/telemetry"
 	"time"
 
+	"github.com/Axel-Vega-Garcia/distributed-workflow-engine/internal/telemetry"
 	"github.com/Axel-Vega-Garcia/distributed-workflow-engine/internal/workflow"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -84,7 +84,13 @@ func (s *Store) Close() {
 	}
 }
 
-func (s *Store) write(fn func(context.Context, pgx.Tx) error) (failure error) {
+func (s *Store) write(fn func(context.Context, pgx.Tx) error) error {
+	return s.withWriter(func(ctx context.Context, conn *pgx.Conn) error {
+		return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error { return fn(ctx, tx) })
+	})
+}
+
+func (s *Store) withWriter(fn func(context.Context, *pgx.Conn) error) (failure error) {
 	defer func() {
 		if failure != nil && !errors.Is(failure, ErrStale) && !errors.Is(failure, workflow.ErrNotOwner) && !errors.Is(failure, workflow.ErrCounterConflict) {
 			telemetry.Errors.Inc()
@@ -102,7 +108,7 @@ func (s *Store) write(fn func(context.Context, pgx.Tx) error) (failure error) {
 		return errors.New("store closed")
 	}
 	defer telemetry.Timer(telemetry.Transaction)()
-	return pgx.BeginFunc(ctx, s.owner, func(tx pgx.Tx) error { return fn(ctx, tx) })
+	return fn(ctx, s.owner.Conn())
 }
 
 func (s *Store) migrate() error {
@@ -164,7 +170,11 @@ func (s *Store) Create(d workflow.Definition, r workflow.Execution, distributed 
 		b.Queue("INSERT INTO task_executions VALUES ($1,$2,$3,$4,$5,$6,$7,$8)", r.ID, t.TaskID, t.Status, t.CreatedAt, stamp(t.ReadyAt), stamp(t.StartedAt), stamp(t.FinishedAt), t.ErrorMessage)
 		event(b, r, t.TaskID, string(t.Status), "")
 	}
-	return s.write(func(ctx context.Context, tx pgx.Tx) error { return tx.SendBatch(ctx, b).Close() })
+	// Admission only inserts. PostgreSQL commits the implicit batch transaction
+	// at Sync, and Close waits for that response, including deferred errors.
+	return s.withWriter(func(ctx context.Context, conn *pgx.Conn) error {
+		return conn.SendBatch(ctx, b).Close()
+	})
 }
 
 var ErrStale = errors.New("stale execution revision or assignment")
@@ -176,6 +186,9 @@ func (s *Store) Commit(before, after workflow.Execution) error {
 		return ErrStale
 	}
 	b := &pgx.Batch{}
+	// Send BEGIN with the changes, but never queue COMMIT before checking
+	// the revision, affected rows and authoritative lease response.
+	b.Queue("BEGIN")
 	b.Queue(`UPDATE executions SET revision=$1,status=$2,started_at=$3,finished_at=$4,
  cancel_requested_at=$5,error_message=$6 WHERE id=$7 AND revision=$8 AND status IN ('running','pending')`,
 		after.Revision, after.Status, stamp(after.StartedAt), stamp(after.FinishedAt), stamp(after.CancelRequestedAt), after.ErrorMessage, after.ID, before.Revision)
@@ -249,10 +262,26 @@ func (s *Store) Commit(before, after workflow.Execution) error {
 			event(b, after, t.TaskID, string(t.Status), t.ErrorMessage)
 		}
 	}
-	return s.write(func(ctx context.Context, tx pgx.Tx) error {
-		results := tx.SendBatch(ctx, b)
-		defer results.Close()
-		for index := range b.Len() {
+	return s.withWriter(func(ctx context.Context, conn *pgx.Conn) (err error) {
+		var leaseUntil time.Time
+		results := conn.SendBatch(ctx, b)
+		defer func() {
+			// Drain the batch before cleanup. Never reuse a failed transaction
+			// or classify a failed rollback as a recoverable stale lease.
+			if closeErr := results.Close(); closeErr != nil && errors.Is(err, workflow.ErrLeaseExpired) {
+				err = closeErr
+			}
+			if conn.PgConn().TxStatus() != 'I' && !conn.IsClosed() {
+				if _, rollbackErr := conn.Exec(ctx, "ROLLBACK"); rollbackErr != nil {
+					conn.Close(ctx)
+					err = fmt.Errorf("rollback transition: %w", rollbackErr)
+				}
+			}
+		}()
+		if _, err := results.Exec(); err != nil { // BEGIN
+			return err
+		}
+		for index := 1; index < b.Len(); index++ {
 			if index == leaseRow {
 				var until time.Time
 				err := results.QueryRow().Scan(&until)
@@ -262,7 +291,7 @@ func (s *Store) Commit(before, after workflow.Execution) error {
 				if err != nil {
 					return err
 				}
-				after.Tasks[leaseTask].LeaseUntil = until.UTC()
+				leaseUntil = until.UTC()
 				continue
 			}
 			tag, err := results.Exec()
@@ -276,6 +305,19 @@ func (s *Store) Commit(before, after workflow.Execution) error {
 				return ErrStale
 			}
 		}
-		return results.Close()
+		if err := results.Close(); err != nil {
+			return err
+		}
+		tag, err := conn.Exec(ctx, "COMMIT")
+		if err != nil {
+			return err
+		}
+		if tag.String() != "COMMIT" {
+			return pgx.ErrTxCommitRollback
+		}
+		if leaseTask >= 0 {
+			after.Tasks[leaseTask].LeaseUntil = leaseUntil
+		}
+		return nil
 	})
 }
