@@ -1056,6 +1056,34 @@ The [AWS runbook](../infra/README.md) contains estimates and a proposed
 two-instance placement check. No authenticated AWS plan, provisioned
 resources, billed costs or cloud performance results were obtained.
 
+## Milestone 10 — CLI and Go SDK
+
+Working tree over `255b699`, December 31, 2026, Windows amd64, Go 1.27.5.
+Used the local PostgreSQL test database with `DWE_TEST_DATABASE_URL` and
+`DWE_PROCESS_TESTS=1`. Ran `gofmt -l .`, `go vet ./...`,
+`go test -count=1 ./...`, `go test -race -count=1 ./...` and
+`go test -json -count=1 -coverpkg=./... -coverprofile=coverage.out ./...`.
+Count pass events with a nonempty Test field, separating subtests by
+the slash in their names. Use `go tool cover -func=coverage.out` for the
+total and exclude lines containing `/api/worker/v1/` for handwritten code.
+
+Formatting, vet and the final regular and race suites passed. The
+coverage run passed 80 top-level tests and 81 subtests without skips,
+including 24 top-level PostgreSQL package tests. Statement coverage
+was 78.3% overall and 83.1% excluding generated worker bindings.
+
+One race-enabled run failed in the existing `TestDistributedShutdown`
+with a lost assignment during cancellation. The focused command
+`go test -race -count=30 -run '^TestDistributedShutdown$' ./cmd/coordinator`
+passed all repetitions. The intermittent shutdown behavior remains open.
+
+Local Compose smoke check with two workers and PostgreSQL used the
+compiled CLI and the Go example. Killing the worker running the middle
+task of `examples/recovery.json` yielded a successful run with attempt
+counts 1, 2 and 1. Failed and canceled runs returned exit 3 from `wait`.
+The SDK example completed two tasks. These are functional checks only.
+AWS deployment was canceled.
+
 ## Future performance and reliability measurements
 
 Multi-machine throughput, application workload latency and recovery under

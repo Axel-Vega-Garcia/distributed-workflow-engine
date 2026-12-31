@@ -136,8 +136,12 @@ Only claim multi-machine execution with assignment-to-instance evidence.
 
 ## Development conventions
 
-- Keep executable startup and configuration in `cmd/coordinator` and `cmd/worker`. Keep
-  implementation code in `internal` and tests alongside the code they exercise.
+- Keep executable startup and configuration in `cmd`, engine code in
+  `internal` and the public Go SDK in `client`. Keep tests alongside the code.
+  Use the SDK for all HTTP calls from `cmd/dwe`. Keep wire types aligned
+  with coordinator responses and test against the real HTTP handler.
+  Never replay submissions automatically. Stop polling on cancellation
+  without canceling the workflow. Keep CLI JSON results separate from diagnostics.
 - Prefer idiomatic Go, the standard library, and small packages. Add dependencies
   and interfaces when a concrete requirement justifies them.
 - Format Go code with `gofmt`. Return errors with context and handle fatal

@@ -12,6 +12,82 @@ in either local or distributed mode. By default, four workflows can run
 at once with four task slots each. Both limits are configurable. Use Go 1.24+
 for either mode. Local mode is the default and requires no worker processes.
 
+## Developer quickstart
+
+Use Go 1.24+ and Docker Desktop. Run the first PowerShell block in
+[Monitoring stack](#monitoring-stack-in-vs-code) to start PostgreSQL, the
+coordinator, two independent workers, Prometheus and Grafana. Continue in
+the same terminal at the repository root with the default API port.
+
+```powershell
+go build -o "$env:TEMP\dwe.exe" ./cmd/dwe
+function dwe { & "$env:TEMP\dwe.exe" @args }
+dwe health
+dwe ready
+dwe workers
+$id = dwe submit examples/recovery.json
+dwe list
+dwe get $id
+dwe -wait-timeout 1m wait $id
+dwe -json get $id | ConvertFrom-Json | Select-Object -ExpandProperty tasks
+go run ./examples/sdk
+```
+
+For a controlled worker loss, run [Scale and observe recovery](#scale-and-observe-recovery).
+Then run `dwe get $id` to compare attempt numbers and worker IDs. Open
+[Grafana](http://127.0.0.1:3000/d/dwe-overview) as `admin` with the password
+you entered. Use `Invoke-WorkflowStack down` when finished to retain the database.
+
+### CLI reference
+
+Use `dwe [flags] command [argument]`. Run `dwe help` for examples.
+Flags go before the command. Defaults are `-url http://127.0.0.1:8080`,
+`-timeout 10s` per request, `-wait-timeout 5m` overall for wait and
+`-poll 500ms`. Add `-json` for structured results and API errors.
+
+| Command | Result |
+| --- | --- |
+| `health`, `ready` | Check liveness or admission readiness. |
+| `submit FILE` | Read one JSON definition and print its execution ID. |
+| `list`, `get ID` | List summaries or inspect tasks, attempts and errors. |
+| `wait ID` | Poll until terminal and print the final snapshot. |
+| `cancel ID` | Request cancellation. Use `wait` to confirm the outcome. |
+| `workers` | Show connected workers and slot usage in distributed mode. |
+
+Exit codes are 0 for success, 1 for request, timeout or output errors,
+2 for invalid usage or files, 3 for a failed or canceled workflow observed
+by `wait`, and 130 for interruption. Ctrl+C stops polling only. Results go to
+stdout and errors to stderr. If submission times out, check `list` before
+submitting again. The coordinator may have accepted the first request.
+
+### Go SDK
+
+Import `github.com/Axel-Vega-Garcia/distributed-workflow-engine/client`.
+The [runnable example](examples/sdk/main.go) submits two dependent tasks.
+Use this pattern inside a function returning an error with `ctx` supplied
+by the caller.
+
+```go
+c, err := client.New("http://127.0.0.1:8080", 5*time.Second)
+if err != nil { return err }
+ctx, cancel := context.WithTimeout(ctx, time.Minute)
+defer cancel()
+id, err := c.Submit(ctx, client.Definition{
+    ID: "hello", Tasks: []client.TaskDefinition{{ID: "first", Type: "noop"}},
+})
+if err != nil { return err }
+run, err := c.Wait(ctx, id, 500*time.Millisecond)
+if err != nil { return err }
+if run.Status != client.Succeeded { return fmt.Errorf("run %s ended %s", id, run.Status) }
+return nil
+```
+
+Reuse the same client for `Health(ctx)`, `Ready(ctx)`, `List(ctx)`,
+`Get(ctx, id)`, `Cancel(ctx, id)` and `Workers(ctx)`. Inspect HTTP failures
+with `errors.As` and `*client.APIError`. Wait returns failed and canceled
+executions with a nil error. The SDK never retries submissions or follows
+redirects. Run `go doc ./client` for types and method signatures.
+
 ## AWS configuration (undeployed)
 
 The [Terraform and EKS configuration](infra/README.md) was implemented and
@@ -823,6 +899,7 @@ latency measurement limitations, and the longer CPU comparison.
 | 6. Operations | Package services with Docker, expose Prometheus metrics, and provision Grafana dashboards. |
 | 7. Durable workflow performance | Profile persistence and reduce writer round trips and snapshot allocations. |
 | 8. Local Kubernetes | Scale independent pods and verify recovery against persistent storage. |
-| 9. AWS preparation | Validate Terraform, estimate costs and prepare a two-node EKS benchmark. |
+| 9. AWS preparation | Validated Terraform locally. Deployment canceled. |
+| 10. Developer tools | Control workflows with the CLI and public Go SDK. |
 
 See [AGENTS.md](AGENTS.md) for design boundaries and testing conventions.
