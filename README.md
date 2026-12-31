@@ -12,6 +12,18 @@ in either local or distributed mode. By default, four workflows can run
 at once with four task slots each. Both limits are configurable. Use Go 1.24+
 for either mode. Local mode is the default and requires no worker processes.
 
+## AWS benchmark proposal
+
+[Infrastructure, prices and Windows runbook](infra/README.md) covers
+the Terraform configuration in `infra/aws` and EKS overlay in `infra/k8s`.
+The proposed four-hour benchmark uses two EC2 nodes, one coordinator,
+private PostgreSQL and two ECR repositories. Estimated fixed cost is
+**$0.87** in us-east-1 plus variable usage. This configuration has only
+been checked offline and on local infrastructure. Provisioning requires
+separate approval. HTTP, gRPC and monitoring remain trusted-network
+interfaces accessed through port forwards. The root Kustomization still
+deploys local PostgreSQL. Never use it on EKS.
+
 ## Monitoring stack in VS Code
 
 Start Docker Desktop with Linux containers. In a Windows PowerShell terminal
@@ -815,7 +827,8 @@ latency measurement limitations, and the longer CPU comparison.
 | 5b. Idempotent task effects | Commit a counter change and its receipt together and replay the result after a crash. |
 | 6. Operations | Package services with Docker, expose Prometheus metrics, and provision Grafana dashboards. |
 | 7. Durable workflow performance | Profile persistence and reduce writer round trips and snapshot allocations. |
-| 8. Local Kubernetes (current) | Scale independent pods and verify recovery against persistent storage. |
-| 9. Cloud deployment | Plan managed PostgreSQL and AWS infrastructure with Terraform. |
+| 8. Local Kubernetes | Scale independent pods and verify recovery against persistent storage. |
+| 9. AWS preparation (current) | Validate Terraform, estimate costs and prepare a two-node EKS benchmark. |
+| 10. Approved cloud experiment | Verify placement and recovery, measure performance, then audit teardown. |
 
 See [AGENTS.md](AGENTS.md) for design boundaries and testing conventions.

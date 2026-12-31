@@ -1,0 +1,68 @@
+# One-time database setup, deliberately outside the application overlay.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: database-setup
+  namespace: dwe
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 180
+  ttlSecondsAfterFinished: 300
+  template:
+    metadata:
+      labels: {app: database-setup}
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: setup
+          image: postgres:17
+          securityContext:
+            runAsUser: 999
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 25m, memory: 32Mi}
+            limits: {cpu: 250m, memory: 128Mi}
+          envFrom:
+            - secretRef: {name: database-setup}
+          env:
+            - {name: PGSSLMODE, value: verify-full}
+            - {name: PGSSLROOTCERT, value: /rds/bundle.pem}
+            - {name: PGDATABASE, value: workflow}
+            - {name: PGUSER, value: dwe_bootstrap}
+            - {name: PGCONNECT_TIMEOUT, value: "10"}
+          command: [/bin/sh, -ec]
+          args:
+            - |
+              # psql encrypts the password client-side. No password in SQL or argv.
+              printf '%s\n%s\n' "$APP_PASSWORD" "$APP_PASSWORD" |
+                psql -X -w -v ON_ERROR_STOP=1 --single-transaction \
+                  -c 'CREATE ROLE dwe_app LOGIN' \
+                  -c '\password dwe_app' \
+                  -c 'GRANT dwe_app TO dwe_bootstrap' \
+                  -c 'CREATE SCHEMA dwe AUTHORIZATION dwe_app' \
+                  -c 'ALTER ROLE dwe_app SET search_path = dwe' \
+                  -c 'REVOKE dwe_app FROM dwe_bootstrap'
+              PGPASSWORD="$APP_PASSWORD" PGUSER=dwe_app psql -X -w -c 'SELECT current_schema()'
+          volumeMounts:
+            - {name: trust, mountPath: /rds, readOnly: true}
+      volumes:
+        - name: trust
+          configMap: {name: rds-ca}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: setup, namespace: dwe}
+spec:
+  podSelector:
+    matchLabels: {app: database-setup}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - ipBlock: {cidr: 10.74.1.0/24}
+        - ipBlock: {cidr: 10.74.2.0/24}
+      ports: [{port: 5432}]

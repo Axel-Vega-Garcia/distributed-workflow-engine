@@ -1040,6 +1040,22 @@ Using the earlier cross-package coverage commands yielded 73 top-level
 passes, 62 subtest passes, no skips and 76.8% coverage (82.0% excluding
 generated bindings).
 
+## Milestone 9 — AWS preparation
+
+Working tree over `f0cc0cd`, December 31, 2026. On the same Windows
+host with PostgreSQL and process tests enabled, 73 top-level tests and
+62 subtests passed without skips. Statement coverage remained 76.8%
+overall and 82.0% excluding generated bindings using the earlier
+cross-package commands. Vet, formatting, the race suite, both image
+builds, two Terraform mock-plan tests and three Python tests passed.
+Both Kustomizations and the setup Job passed server dry runs on kind.
+The local render was byte-identical to the previous one. The setup SQL
+and three migrations ran against disposable local PostgreSQL 17.
+
+The [AWS runbook](../infra/README.md) contains estimates and a proposed
+two-instance placement check. No authenticated AWS plan, provisioned
+resources, billed costs or cloud performance results were obtained.
+
 ## Future performance and reliability measurements
 
 Multi-machine throughput, application workload latency and recovery under

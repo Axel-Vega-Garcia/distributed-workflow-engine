@@ -29,6 +29,23 @@ go.work.sum
 # env file
 .env
 
+# Local infrastructure inputs, credentials and generated artifacts
+**/.terraform/
+*.tfstate*
+*.tfvars
+*.tfvars.json
+*.tfplan
+*.plan
+*.pem
+*.kubeconfig
+__pycache__/
+crash*.log
+terraform.rc
+.terraformrc
+/infra/aws/artifacts/
+/infra/aws/override.tf
+/infra/aws/*_override.tf
+
 # Editor/IDE
 # .idea/
 # .vscode/

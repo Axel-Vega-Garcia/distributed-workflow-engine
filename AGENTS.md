@@ -118,11 +118,23 @@ of database readiness. Verify registrations and monitoring after replacement.
 Record single-node results separately from Compose and multi-host claims.
 Never delete the namespace, cluster or PVC as routine cleanup.
 
-## Future milestones
+## AWS benchmark boundary
 
-The following responsibilities describe future milestones.
+Read [the AWS runbook](infra/README.md) before any cloud work. Milestone 9
+stops at validation and plan review. Provisioning, image publishing, cloud
+workloads and destructive operations require separate explicit authorization.
+Use only dedicated account credentials, state and kubeconfig for this
+benchmark. Never use Shoulder resources, state, profiles or networks.
+Keep secrets, state, plans and artifacts outside Git. Check account and
+project tags before any action and follow the scoped teardown checklist.
 
-- Terraform and AWS will support cloud deployment.
+Keep the root local Kustomization and Compose database intact. EKS uses
+the shared bases through infra/k8s, private RDS with verified TLS, a
+schema-scoped login, one coordinator and two application-capable EC2 nodes.
+Validate both renders and the bootstrap Job with strict server dry runs.
+Use terraform fmt, init, validate and mock plan tests in infra/aws. Recheck
+public prices before approval. Keep forecasts separate from billed costs.
+Only claim multi-machine execution with assignment-to-instance evidence.
 
 ## Development conventions
 

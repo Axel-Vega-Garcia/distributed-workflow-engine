@@ -1,0 +1,82 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: isolate}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+          podSelector:
+            matchLabels: {k8s-app: kube-dns}
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: coordinator}
+spec:
+  podSelector:
+    matchLabels: {app: coordinator}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector: {matchLabels: {app: worker}}
+      ports: [{port: 9090}]
+    - from:
+        - podSelector: {matchLabels: {app: prometheus}}
+      ports: [{port: 9464}]
+  egress:
+    - to:
+        - ipBlock: {cidr: 10.74.1.0/24}
+        - ipBlock: {cidr: 10.74.2.0/24}
+      ports: [{port: 5432}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: worker}
+spec:
+  podSelector:
+    matchLabels: {app: worker}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector: {matchLabels: {app: prometheus}}
+      ports: [{port: 9465}]
+  egress:
+    - to:
+        - podSelector: {matchLabels: {app: coordinator}}
+      ports: [{port: 9090}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: prometheus}
+spec:
+  podSelector:
+    matchLabels: {app: prometheus}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector: {matchLabels: {app: grafana}}
+      ports: [{port: 9090}]
+  egress:
+    - to:
+        - podSelector: {matchLabels: {app: coordinator}}
+      ports: [{port: 9464}]
+    - to:
+        - podSelector: {matchLabels: {app: worker}}
+      ports: [{port: 9465}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: grafana}
+spec:
+  podSelector:
+    matchLabels: {app: grafana}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector: {matchLabels: {app: prometheus}}
+      ports: [{port: 9090}]

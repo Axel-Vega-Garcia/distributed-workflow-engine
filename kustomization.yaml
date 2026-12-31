@@ -3,17 +3,5 @@ kind: Kustomization
 namespace: dwe
 resources:
   - k8s/postgres.yaml
-  - k8s/coordinator.yaml
-  - k8s/worker.yaml
-  - k8s/prometheus.yaml
-  - k8s/grafana.yaml
-configMapGenerator:
-  - name: worker-settings
-    literals: ["capacity=2"]
-  - name: scrape
-    files: [monitoring/prometheus.yml]
-  - name: provisioning
-    files:
-      - monitoring/provisioning/dashboards/workflows.yml
-      - monitoring/provisioning/datasources/prometheus.yml
-      - monitoring/dashboards/workflows.json
+  - k8s
+  - monitoring
