@@ -63,6 +63,26 @@ and run `go test -count=1 -v ./internal/postgres -run '^TestWorkerRecovery$'`
 with both test variables set. Set `DWE_TRIALS=20` for timing runs. Report
 worker detection, replacement start and completion separately.
 
+## Logical operations and durable effects
+
+Keep the versioned increment key stable for the execution and task across
+attempts and restarts. Assignment IDs and fences identify separate attempts.
+Authorize the active session, wait for durable start, and recheck ownership,
+cancellation and PostgreSQL lease time in the effect transaction. Keep
+duplicate detection, the counter increment and the stored result atomic.
+Return the original value on authorized replay and reject conflicting parameters.
+Only successful completion releases dependents. A crash or cancellation can
+leave an effect committed without a successful task. Limit deduplication
+claims to this operation. At-least-once handlers calling other systems need
+those systems to enforce idempotency or provide equivalent coordination.
+
+Follow the [counter crash demo](README.md#reproduce-the-counter-crash-in-vs-code).
+With the two test variables above set, run
+`go test -count=1 -v -run '^TestCounterCrashRecovery$' ./internal/postgres`.
+Use a test-only barrier before completion and verify PostgreSQL counter
+values, receipts and assignment outcomes. Keep worker credentials separate
+from database credentials. Do not add production crash switches.
+
 ## Future milestones
 
 The following responsibilities describe future milestones.

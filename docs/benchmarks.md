@@ -579,6 +579,109 @@ The durable medians fell in these samples, with substantial variation in
 database timing. Separate runs on a shared laptop cannot isolate the cost
 of the schema change or establish a speedup.
 
+## Milestone 5b — transactional counter recovery
+
+Measured 2026-12-31 on the working tree based on `7d8116f`. Go 1.27.5,
+Windows amd64, Intel Core Ultra 7 155U, 14 logical processors, Docker
+PostgreSQL 17.12 on loopback with fsync and synchronous commit enabled.
+The tests use fresh schemas, the existing two-connection pool and one
+advisory-lock-owning writer. The processes shared one laptop.
+
+### Crash after commit
+
+Follow the [PowerShell setup](../README.md#reproduce-the-counter-crash-in-vs-code)
+and leave 8080 and 9090 free. With PostgreSQL running, use
+
+```powershell
+$env:DWE_TEST_DATABASE_URL = $env:DWE_DATABASE_URL
+$env:DWE_PROCESS_TESTS = '1'
+$env:DWE_TRIALS = '20'
+go test -count=1 -v -run '^TestCounterCrashRecovery$' ./internal/postgres
+Remove-Item Env:DWE_TRIALS
+go test ./internal/postgres -run '^$' -bench '^BenchmarkCounter$' -benchtime=30x -benchmem -count=3
+```
+
+The [process experiment](../internal/postgres/effect_process_test.go) submits
+one workflow at a time, each with a single increment of the same `orders`
+counter. Each execution gets a distinct key. The first process runs the
+worker loop in a test binary with a unary RPC interceptor. It pauses after
+receiving the committed result and before returning it to the task handler.
+The test checks PostgreSQL while the first attempt is running, starts a
+replacement worker binary, kills the paused process and waits for success.
+It checks the durable counter, receipt count, original and replacement
+assignment outcomes, key continuity, saved result and replay flag. It then
+injects a late RPC using the original key and fence and rechecks the count.
+
+Each worker had one slot. Heartbeats were 100 ms apart, the worker timeout
+was 600 ms, lease duration 900 ms and renewal interval 300 ms. The policy
+allowed two attempts, 50 ms initial delay and no jitter, with uncertain
+replay enabled. The prior lease deadline can dominate replacement delay.
+
+| Completed series | Observed |
+| --- | ---: |
+| Worker kills after the effect committed | 20 |
+| Recovered workflows | 20/20 (100% observed) |
+| Attempts | 40 |
+| Counter value and unique receipts | 20 each |
+| Replacement calls that replayed a receipt | 20 |
+| Additional increments on replay | 0 |
+| Injected stale RPCs rejected | 20/20 |
+
+| Observed interval | Samples | P50 ms | P95 ms |
+| --- | ---: | ---: | ---: |
+| Kill request to worker absent from registry | 20 | 4.77 | 10.14 |
+| Kill request to successful workflow snapshot | 20 | 940.73 | 1,014.84 |
+| Last heartbeat send to silent stream eviction | 20 | 601.33 | 603.84 |
+
+Nearest-rank percentiles include scheduling and transport delays. The first
+two intervals include process termination and HTTP polling with a 1 ms pause
+between unsuccessful reads. To measure silence separately, the client sent
+one heartbeat and kept its stream open without sending more. This is a
+controlled missing-heartbeat case. Forced process termination normally
+closes the stream promptly. The previous worker-recovery experiment used
+an 850 ms wait and a shorter lease, so its recovery time is not directly
+comparable to this counter workload.
+
+Two additional controls passed outside the sample. Killing a worker before
+the increment RPC left the counter unchanged until the replacement applied
+the effect. Restarting the coordinator after the commit preserved the receipt
+and the replacement replayed it. An earlier 20-trial run timed out waiting
+for the first worker's barrier during a host interruption. Its partial data
+was excluded. The table reports one complete rerun with per-trial logging.
+These observations do not estimate a production recovery rate.
+
+### Transaction cost
+
+The benchmark pre-created 30 distinct running claims per trial. Replay trials
+also pre-applied each operation. The timed loop invoked the store directly,
+serially, against one counter. The transaction includes ownership checks,
+row locks, receipt handling, assignment observation and commit. It excludes
+workflow preparation, network RPCs to workers and verification. Median trial
+means and ranges over three trials follow.
+
+| Operation | Median ms/op | Range ms/op | Median B/op | Median allocs/op |
+| --- | ---: | ---: | ---: | ---: |
+| First increment and receipt | 5.809 | 5.301–6.718 | 3,030 | 72 |
+| Replay original value | 3.935 | 3.503–4.592 | 2,124 | 53 |
+
+### Verification
+
+With the test URL and process flag set, 69 top-level tests, including 22
+PostgreSQL tests, and 57 subtests passed. Cross-package statement coverage
+was 77.3% overall and 83.5% excluding generated bindings. Independent child
+binaries contribute no coverage to the parent profile. Formatting, vet,
+the full race suite, five repetitions of targeted race tests, migration
+checks and two matching protocol generations passed.
+
+```powershell
+go test -race -count=1 ./...
+go test -race -count=5 -run 'Test(CounterConcurrent|CounterOwnership|CounterCancel|CounterInterrupted|CounterStart|DurableCancel|Lease|Expired|Heartbeat|RemoteRetry|RetryRollback|RollbackStops|ConcurrentPersistence)' ./internal/postgres ./internal/remote
+go test -count=1 -json '-coverpkg=./...' '-coverprofile=coverage.out' ./...
+go tool cover '-func=coverage.out'
+Get-Content coverage.out | Where-Object { $_ -notmatch '/api/worker/v1/' } | Set-Content -Encoding ascii hand.out
+go tool cover '-func=hand.out'
+```
+
 ## Future performance and reliability measurements
 
 Multi-machine throughput, application workload latency and recovery under

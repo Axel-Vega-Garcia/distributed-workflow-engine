@@ -11,6 +11,8 @@ import (
 	pb "github.com/Axel-Vega-Garcia/distributed-workflow-engine/api/worker/v1"
 	"github.com/Axel-Vega-Garcia/distributed-workflow-engine/internal/workflow"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -34,14 +36,15 @@ func Work(ctx context.Context, conn grpc.ClientConnInterface, reg *pb.Register, 
 	}
 	handlers := workflow.Engine{}
 	for _, typ := range reg.TaskTypes {
-		if engine[typ] == nil {
+		if engine[typ] == nil && typ != workflow.Increment {
 			return fmt.Errorf("unsupported task type %q", typ)
 		}
 		handlers[typ] = engine[typ]
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	stream, err := pb.NewWorkerServiceClient(conn).Connect(ctx)
+	client := pb.NewWorkerServiceClient(conn)
+	stream, err := client.Connect(ctx)
 	if err != nil {
 		return err
 	}
@@ -81,7 +84,7 @@ func Work(ctx context.Context, conn grpc.ClientConnInterface, reg *pb.Register, 
 		go func() {
 			defer wg.Done()
 			for j := range jobs {
-				results <- perform(j, handlers)
+				results <- perform(j, handlers, client)
 			}
 		}()
 	}
@@ -125,7 +128,8 @@ func Work(ctx context.Context, conn grpc.ClientConnInterface, reg *pb.Register, 
 			}
 			a := msg.GetAssign()
 			key := a.GetKey()
-			if key.GetSessionId() != session || key.AssignmentId == "" || key.TaskId == "" || key.ExecutionId == "" || handlers[a.TaskType] == nil || a.DurationMs > 5000 || len(active) >= int(reg.Capacity) || active[key.AssignmentId].cancel != nil {
+			_, supported := handlers[a.GetTaskType()]
+			if key.GetSessionId() != session || key.AssignmentId == "" || key.TaskId == "" || key.ExecutionId == "" || !supported || a.DurationMs > 5000 || len(active) >= int(reg.Capacity) || active[key.AssignmentId].cancel != nil {
 				return fmt.Errorf("invalid or excess assignment")
 			}
 			if key.Fence == 0 || a.LeaseMs < 100 {
@@ -154,12 +158,29 @@ func Work(ctx context.Context, conn grpc.ClientConnInterface, reg *pb.Register, 
 	}
 }
 
-func perform(j job, handlers workflow.Engine) *pb.Completion {
+func perform(j job, handlers workflow.Engine, client pb.WorkerServiceClient) *pb.Completion {
 	a := j.assignment
 	t := workflow.TaskDefinition{ID: a.Key.TaskId, Name: a.Name, Type: a.TaskType, DurationMS: a.DurationMs}
 	result := &pb.Completion{Key: a.Key, Outcome: pb.Completion_SUCCEEDED}
 	err := j.ctx.Err()
-	if err == nil {
+	if err == nil && a.TaskType == workflow.Increment {
+		ctx, cancel := context.WithTimeout(j.ctx, 5*time.Second)
+		defer cancel()
+		receipt, callErr := client.Increment(ctx, &pb.IncrementRequest{Key: a.Key, IdempotencyKey: a.IdempotencyKey, Counter: a.Name})
+		if callErr == nil {
+			log.Printf("increment key=%q value=%d replayed=%t", a.IdempotencyKey, receipt.Value, receipt.Replayed)
+			return result
+		}
+		if j.ctx.Err() != nil {
+			err = j.ctx.Err()
+		} else if status.Code(callErr) == codes.InvalidArgument {
+			err = workflow.ErrPermanent
+		} else {
+			// Losing the reply cannot tell us whether the operation committed.
+			result.Outcome = pb.Completion_UNCERTAIN
+			return result
+		}
+	} else if err == nil {
 		err = handlers[t.Type](j.ctx, t)
 	}
 	if err != nil {

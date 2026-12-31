@@ -59,6 +59,9 @@ func (s *Store) Load() ([]workflow.StoredRun, error) {
 			out = append(out, item)
 		}
 		t.WorkflowExecutionID, t.TaskID = r.ID, td.ID
+		if td.Type == workflow.Increment {
+			t.IdempotencyKey = workflow.CounterKey(r.ID, td.ID)
+		}
 		t.ReadyAt, t.StartedAt, t.FinishedAt, t.AssignedAt = timestamp(ready), timestamp(taskStart), timestamp(taskFinish), timestamp(assigned)
 		t.NextAttemptAt, t.LeaseUntil, t.EndedAt = timestamp(due), timestamp(lease), timestamp(ended)
 		current := &out[len(out)-1]

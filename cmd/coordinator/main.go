@@ -75,6 +75,9 @@ func run() error {
 			return err
 		}
 		manager = workflow.NewDistributedManager(coordinator.DemoEngine(), *limit, *workers, registry)
+		if store != nil {
+			registry.SetCounter(manager.Increment)
+		}
 	default:
 		return errors.New("-mode must be local or distributed")
 	}

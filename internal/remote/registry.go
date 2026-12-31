@@ -38,6 +38,7 @@ type Registry struct {
 	changed       chan struct{}
 	wait          time.Duration
 	health, lease time.Duration
+	increment     func(workflow.CounterRequest) (workflow.CounterResult, error)
 }
 
 type session struct {
@@ -51,6 +52,10 @@ type session struct {
 }
 
 type claim struct {
+	// Only increment claims have a start barrier. The unary effect RPC
+	// may arrive before the stream reader sees the worker's start.
+	ready                      chan struct{}
+	applied                    bool
 	key                        *pb.AssignmentKey
 	issued, started, canceling bool
 	until, timeoutAt           time.Time
@@ -264,9 +269,14 @@ func (r *Registry) accept(w *session, event *pb.WorkerEvent) bool {
 	var err error
 	switch completion.Outcome {
 	case pb.Completion_SUCCEEDED:
-		if completion.Error != "" {
+		if completion.Error != "" || (c.ready != nil && !c.applied) {
 			return false
 		}
+	case pb.Completion_UNCERTAIN:
+		if c.ready == nil {
+			return false
+		}
+		err = workflow.ErrLost
 	case pb.Completion_FAILED:
 		if completion.Error == "" || strings.ContainsRune(completion.Error, 0) {
 			return false
@@ -310,6 +320,9 @@ func (r *Registry) reserve(ctx context.Context, execution string, t workflow.Tas
 			}
 			key := &pb.AssignmentKey{Fence: fence, SessionId: w.id, AssignmentId: rand.Text(), ExecutionId: execution, TaskId: t.ID}
 			c := &claim{renew: make(chan struct{}, 1), key: key, updates: make(chan update, 2)}
+			if t.Type == workflow.Increment {
+				c.ready = make(chan struct{})
+			}
 			w.tasks[key.AssignmentId] = c
 			r.next = (i + 1) % len(r.workers)
 			r.mu.Unlock()
@@ -359,6 +372,9 @@ func (r *Registry) Dispatch(ctx context.Context, execution string, t workflow.Ta
 			return workflow.ErrLost
 		}
 		assignment := &pb.Assignment{LeaseMs: uint32(r.lease / time.Millisecond), Key: c.key, TaskType: t.Type, Name: t.Name, DurationMs: t.DurationMS}
+		if c.ready != nil {
+			assignment.IdempotencyKey = workflow.CounterKey(execution, t.ID)
+		}
 		select {
 		case w.out <- &pb.CoordinatorEvent{Event: &pb.CoordinatorEvent_Assign{Assign: assignment}}:
 			c.issued = true
@@ -386,6 +402,9 @@ func (r *Registry) Dispatch(ctx context.Context, execution string, t workflow.Ta
 			a.Started = true
 			if err := report(a); err != nil {
 				return r.revoke(w, c, err)
+			}
+			if c.ready != nil {
+				close(c.ready)
 			}
 		case <-c.renew:
 			r.mu.Lock()

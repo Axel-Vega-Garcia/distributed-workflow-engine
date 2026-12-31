@@ -136,7 +136,7 @@ func TestMigrationOwnershipAndRecovery(t *testing.T) {
 	check(t, s.migrate())
 	var versions int
 	check(t, s.pool.QueryRow(t.Context(), "SELECT count(*) FROM schema_migrations").Scan(&versions))
-	if versions != 2 {
+	if versions != 3 {
 		t.Fatal(versions)
 	}
 	d := chain()

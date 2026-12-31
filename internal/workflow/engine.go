@@ -31,7 +31,7 @@ func (e Engine) RunWithWorkers(ctx context.Context, id string, d Definition, wor
 	if strings.TrimSpace(id) == "" {
 		return nil, fmt.Errorf("empty execution ID")
 	}
-	g, err := e.validate(d)
+	g, err := e.validate(d, false)
 	if err != nil {
 		return nil, err
 	}
@@ -39,7 +39,7 @@ func (e Engine) RunWithWorkers(ctx context.Context, id string, d Definition, wor
 	return s.run, e.execute(ctx, d, s, workers, nil)
 }
 
-func (e Engine) validate(d Definition) (*Graph, error) {
+func (e Engine) validate(d Definition, counters bool) (*Graph, error) {
 	// PostgreSQL text columns cannot represent NUL. Reject invalid input
 	// before admission so it cannot trigger a durable storage failure.
 	if strings.ContainsRune(d.ID, 0) || strings.ContainsRune(d.Name, 0) {
@@ -59,7 +59,14 @@ func (e Engine) validate(d Definition) (*Graph, error) {
 		if task.DurationMS > 5000 || (task.DurationMS != 0 && task.Type != "work") {
 			return nil, fmt.Errorf("task %q: duration_ms is only supported for work and cannot exceed 5000", task.ID)
 		}
-		if e[task.Type] == nil {
+		if task.Type == Increment {
+			if !counters {
+				return nil, errors.New("increment requires distributed PostgreSQL mode")
+			}
+			if strings.TrimSpace(task.Name) == "" || len(task.Name) > 128 || len(task.ID) > 512 {
+				return nil, fmt.Errorf("increment requires a nonblank counter name of at most 128 bytes and task ID of at most 512 bytes")
+			}
+		} else if e[task.Type] == nil {
 			return nil, fmt.Errorf("task %q: no handler for type %q", task.ID, task.Type)
 		}
 	}

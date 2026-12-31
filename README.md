@@ -151,8 +151,10 @@ Timers track live claims without scanning history. A lease expiry retires
 the session and may interrupt its other claims. Task deadlines trigger
 cancellation independently of renewals. PostgreSQL checks the previous
 lease against its clock and the ownership revision in the same transaction
-as updates. Keep database and coordinator clocks synchronized. The registry
-uses the same deadline to reject late messages. Retries give **at-least-once**
+as updates. PostgreSQL timestamps grants and renewals from the remaining
+duration and returns the stored deadline. The registry uses local timers
+to reject late messages. Keep clocks synchronized for restart scheduling,
+retry timestamps and comparisons between hosts. Retries give **at-least-once**
 execution semantics within a finite attempt budget. Fencing protects engine
 state. A stale worker can still produce external effects. Use an idempotent
 operation or an external system that checks ownership.
@@ -196,6 +198,73 @@ Press Ctrl+C in the terminal matching the running `process` worker during
 its five-second wait. Expect `prepare` to stay at attempt one, `process`
 to move through retry wait to attempt two and `publish` to run once.
 
+## Transactional counter demo
+
+The distributed PostgreSQL coordinator supports one additional task type,
+`increment`. Its `name` is a nonblank counter name of at most 128 bytes.
+Its task ID can be up to 512 bytes. One logical operation adds one to the
+named counter. Use the [example definition](examples/counter.json).
+
+* **Execution** starts an attempt. The worker receives a new assignment ID
+  and fence on every attempt. Its `idempotency_key` stays the same across
+  reassignment and restart. The key consists of the operation version
+  `increment/v1` and separately encoded execution and task IDs. Submitting
+  the same definition again creates an independent execution and increment.
+* **Effect** occurs when the counter transaction commits. The worker calls
+  the coordinator's `Increment` RPC. Only the coordinator needs PostgreSQL
+  credentials. It checks the live session and waits for the durable start.
+  The [transaction](internal/postgres/counter.go) locks the current claim,
+  checks the execution, task, assignment, session, fence, cancellation and
+  lease, and validates the counter name against the definition. A different
+  name or mismatched key is rejected. The first call updates the counter,
+  inserts a unique receipt and records the attempt result atomically. A
+  later authorized call returns the original value, even after subsequent
+  increments. Stale attempts cannot obtain a new effect or replay a receipt.
+* **Completion** commits separately when the worker reports success. Only
+  then can dependents start. If the worker dies between these commits, an
+  opted-in retry can obtain the saved result. Cancellation or exhaustion
+  cannot undo a committed increment. A failed run may still have an effect.
+
+This is at-least-once execution with duplicate suppression for this one
+transactional operation. Retain the receipts for as long as an operation
+can be replayed. Fencing controls engine state. An unrelated external API
+can still perform duplicate work and needs its own idempotency support or
+another consistency mechanism. A local receipt cannot make that API atomic.
+
+### Reproduce the counter crash in VS Code
+
+Use a PowerShell terminal at the repository root. Follow the [PostgreSQL
+setup](#durable-execution-with-postgresql) through `-migrate-only` and leave
+ports 8080 and 9090 free. Run these commands in the same terminal.
+
+```powershell
+$env:DWE_TEST_DATABASE_URL = $env:DWE_DATABASE_URL
+$env:DWE_PROCESS_TESTS = '1'
+$env:DWE_TRIALS = '1'
+go test -count=1 -v -run '^TestCounterCrashRecovery$' ./internal/postgres
+Remove-Item Env:DWE_TRIALS, Env:DWE_PROCESS_TESTS
+```
+
+The test launches the coordinator and independent worker processes. A
+test-only interceptor pauses the first worker after its counter RPC returns
+and before it can send completion. The test queries PostgreSQL, kills that
+worker, waits for the replacement and rechecks the counter and receipts.
+Expect two attempts, one increment and one replay. The test also kills a
+worker before the RPC, restarts a coordinator after commit and measures
+silent streams. Use `DWE_TRIALS=20` for the [experiment](docs/benchmarks.md).
+Each run drops its isolated schema on exit.
+
+For an interactive increment, start the distributed PostgreSQL coordinator
+from the setup section. In a second terminal run
+`go run ./cmd/worker -id counter-worker -types increment`. In a third run
+
+```powershell
+$base = 'http://127.0.0.1:8080'
+$run = Invoke-RestMethod -Method Post -Uri "$base/workflows" -ContentType 'application/json' -InFile '.\examples\counter.json'
+(Invoke-RestMethod "$base/workflows/$($run.id)").tasks
+docker compose exec postgres psql -U workflow -d workflow -c "SELECT * FROM counters; SELECT * FROM counter_operations;"
+```
+
 ## Distributed Windows demo
 
 Open four PowerShell terminals in VS Code at the repository root. Stop any
@@ -216,7 +285,8 @@ go run ./cmd/worker -id alpha -capacity 2 -types noop,work,fail -grpc-addr 127.0
 
 Start the second worker in terminal 3. Each connected worker must have a
 distinct ID. Each advertises 1–256 execution slots and a subset of the
-built-in handlers. Omitting `-types` enables all three.
+built-in handlers. Omitting `-types` enables `noop,work,fail`. Explicitly
+include `increment` to advertise the PostgreSQL operation.
 
 ```powershell
 go run ./cmd/worker -id beta -capacity 2 -grpc-addr 127.0.0.1:9090
@@ -527,8 +597,9 @@ latency measurement limitations, and the longer CPU comparison.
 | 2f. Bounded task concurrency | Dispatch independent tasks to local workers and drain outstanding work on failure. |
 | 3. Distributed workers | Coordinate independent worker sessions over gRPC and detect lost assignments. |
 | 4. Durability and recovery | Commit transitions to PostgreSQL and restore workflow state. |
-| 4a. Task recovery (current) | Track attempts, heartbeat health, renewable leases, fencing and opt-in retries. |
-| 5. Operations | Package services with Docker, expose Prometheus metrics, and build Grafana dashboards. |
-| 6. Cloud deployment | Provision AWS infrastructure with Terraform and run the services on Kubernetes. |
+| 5a. Task recovery | Track attempts, heartbeat health, renewable leases, fencing and opt-in retries. |
+| 5b. Idempotent task effects (current) | Commit a counter change and its receipt together and replay the result after a crash. |
+| 6. Operations | Package services with Docker, expose Prometheus metrics, and build Grafana dashboards. |
+| 7. Cloud deployment | Provision AWS infrastructure with Terraform and run the services on Kubernetes. |
 
 See [AGENTS.md](AGENTS.md) for design boundaries and testing conventions.

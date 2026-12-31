@@ -1,0 +1,15 @@
+{
+  "id": "count-order",
+  "tasks": [
+    {
+      "id": "add",
+      "type": "increment",
+      "name": "orders",
+      "retry": {
+        "max_attempts": 2,
+        "retry_uncertain": true,
+        "initial_delay_ms": 50
+      }
+    }
+  ]
+}

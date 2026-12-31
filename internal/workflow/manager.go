@@ -101,7 +101,7 @@ func (m *Manager) Start(d Definition) (string, error) {
 	if m.StorageFailed() {
 		return "", ErrStorage
 	}
-	g, err := m.engine.validate(d)
+	g, err := m.validate(d)
 	if err != nil {
 		return "", err
 	}

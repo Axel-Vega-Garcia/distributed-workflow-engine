@@ -98,7 +98,7 @@ func (m *Manager) Restore(store Store) error {
 		if run.Status != WorkflowRunning && run.Status != WorkflowPending {
 			continue
 		}
-		g, err := m.engine.validate(rec.Definition)
+		g, err := m.validate(rec.Definition)
 		if err != nil {
 			return fmt.Errorf("execution %s: %w", run.ID, err)
 		}

@@ -64,6 +64,7 @@ type Execution struct {
 
 // TaskExecution is identified by the pair (WorkflowExecutionID, TaskID).
 type TaskExecution struct {
+	IdempotencyKey      string `json:"idempotency_key,omitempty"`
 	WorkflowExecutionID string `json:"workflow_execution_id"`
 	TaskID              string `json:"task_id"`
 	Attempt
@@ -100,6 +101,9 @@ func (d Definition) NewExecution(id string, createdAt time.Time) Execution {
 			TaskID:              task.ID,
 			Status:              TaskPending,
 			CreatedAt:           createdAt,
+		}
+		if task.Type == Increment {
+			tasks[i].IdempotencyKey = CounterKey(id, task.ID)
 		}
 	}
 	return Execution{

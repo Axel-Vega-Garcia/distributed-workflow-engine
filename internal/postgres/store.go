@@ -174,6 +174,9 @@ func (s *Store) Commit(before, after workflow.Execution) error {
 	// At most one live claim is started, renewed or completed per owner event.
 	// Recovery can revoke several claims without requiring an unexpired lease.
 	guarded := -1
+	// One live claim per decision. PostgreSQL stamps the remaining lease
+	// against its own clock and returns the authoritative absolute deadline.
+	leaseRow, leaseTask := -1, -1
 	for i, t := range after.Tasks {
 		old := before.Tasks[i]
 		if old == t {
@@ -191,9 +194,15 @@ func (s *Store) Commit(before, after workflow.Execution) error {
 			if t.Number != old.Number+1 || t.AssignmentID == "" || !(local || remote) {
 				return ErrStale
 			}
+			var remaining any
+			if remote {
+				leaseRow, leaseTask = b.Len(), i
+				remaining = time.Until(t.LeaseUntil).Microseconds()
+			}
 			b.Queue(`INSERT INTO assignments(id,execution_id,task_id,worker_id,session_id,assigned_at,status,error_message,
- attempt_no,started_at,lease_until) VALUES ($1,$2,$3,$4,$5,$6,$7,'',$8,$9,$10)`,
-				t.AssignmentID, after.ID, t.TaskID, t.WorkerID, t.SessionID, t.AssignedAt, t.Status, t.Number, stamp(t.StartedAt), stamp(t.LeaseUntil))
+ attempt_no,started_at,lease_until) VALUES ($1,$2,$3,$4,$5,$6,$7,'',$8,$9,
+ clock_timestamp()+$10::bigint*interval '1 microsecond') RETURNING lease_until`,
+				t.AssignmentID, after.ID, t.TaskID, t.WorkerID, t.SessionID, t.AssignedAt, t.Status, t.Number, stamp(t.StartedAt), remaining)
 		} else if t.AssignmentID != old.AssignmentID || t.SessionID != old.SessionID || t.WorkerID != old.WorkerID {
 			return ErrStale
 		} else if old.Number > 0 && (old.Status == workflow.TaskRunning || old.Status == workflow.TaskAssigned) {
@@ -207,12 +216,18 @@ func (s *Store) Commit(before, after workflow.Execution) error {
 			if requireLive {
 				guarded = b.Len()
 			}
+			var remaining any
+			if requireLive && old.Status == workflow.TaskRunning && status == workflow.TaskRunning && !t.LeaseUntil.Equal(old.LeaseUntil) {
+				leaseRow, leaseTask = b.Len(), i
+				remaining = time.Until(t.LeaseUntil).Microseconds()
+			}
 			b.Queue(`UPDATE assignments SET status=$1,started_at=$2,finished_at=$3,error_message=$4,
- lease_until=$12,retryable=$13,retry_at=$14
+ lease_until=COALESCE(clock_timestamp()+$12::bigint*interval '1 microsecond',lease_until),retryable=$13,retry_at=$14
  WHERE id=$5 AND execution_id=$6 AND task_id=$7 AND worker_id=$8 AND session_id=$9
- AND status=$10 AND attempt_no=$11 AND (NOT $15::boolean OR lease_until>clock_timestamp())`,
+ AND status=$10 AND attempt_no=$11 AND (NOT $15::boolean OR lease_until>clock_timestamp())
+ AND (NOT $16::boolean OR counter_result IS NOT NULL) RETURNING lease_until`,
 				status, stamp(t.StartedAt), stamp(finish), reason, t.AssignmentID, after.ID, t.TaskID, t.WorkerID, t.SessionID, old.Status,
-				t.Number, stamp(t.LeaseUntil), t.Retryable, stamp(t.NextAttemptAt), requireLive)
+				t.Number, remaining, t.Retryable, stamp(t.NextAttemptAt), requireLive, old.IdempotencyKey != "" && status == workflow.TaskSucceeded)
 		} else if t.Attempt != old.Attempt {
 			return ErrStale
 		}
@@ -224,6 +239,18 @@ func (s *Store) Commit(before, after workflow.Execution) error {
 		results := tx.SendBatch(ctx, b)
 		defer results.Close()
 		for index := range b.Len() {
+			if index == leaseRow {
+				var until time.Time
+				err := results.QueryRow().Scan(&until)
+				if errors.Is(err, pgx.ErrNoRows) {
+					return errors.Join(ErrStale, workflow.ErrLeaseExpired)
+				}
+				if err != nil {
+					return err
+				}
+				after.Tasks[leaseTask].LeaseUntil = until.UTC()
+				continue
+			}
 			tag, err := results.Exec()
 			if err != nil {
 				return err

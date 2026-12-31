@@ -24,7 +24,7 @@ import (
 // This opt-in test exercises actual process death, excluding graceful shutdown.
 func TestCoordinatorCrash(t *testing.T) { processes(t, 0) }
 
-func TestWorkerRecovery(t *testing.T) {
+func trialCount(t *testing.T) int {
 	trials := 1
 	if v := os.Getenv("DWE_TRIALS"); v != "" {
 		n, err := strconv.Atoi(v)
@@ -33,10 +33,22 @@ func TestWorkerRecovery(t *testing.T) {
 		}
 		trials = n
 	}
-	processes(t, trials)
+	return trials
 }
 
-func processes(t *testing.T, trials int) {
+func TestWorkerRecovery(t *testing.T) { processes(t, trialCount(t)) }
+
+type processHarness struct {
+	url    string
+	spawn  func(string, ...string) *exec.Cmd
+	get    func(string, any) bool
+	crash  func(*exec.Cmd)
+	client *http.Client
+}
+
+const base = "http://127.0.0.1:8080"
+
+func newHarness(t *testing.T, verbose bool) processHarness {
 	if os.Getenv("DWE_PROCESS_TESTS") != "1" {
 		t.Skip("set DWE_PROCESS_TESTS=1 with ports 8080 and 9090 free")
 	}
@@ -60,7 +72,7 @@ func processes(t *testing.T, trials int) {
 		if name == "coordinator" {
 			cmd.Env = append(cmd.Env, "DWE_DATABASE_URL="+url)
 		}
-		if trials == 0 {
+		if verbose {
 			cmd.Stderr = os.Stderr
 		}
 		check(t, cmd.Start())
@@ -73,8 +85,7 @@ func processes(t *testing.T, trials int) {
 		return cmd
 	}
 	client := http.Client{Timeout: 3 * time.Second}
-	defer client.CloseIdleConnections()
-	const base = "http://127.0.0.1:8080"
+	t.Cleanup(client.CloseIdleConnections)
 	get := func(path string, dst any) bool {
 		res, err := client.Get(base + path)
 		if err != nil {
@@ -83,18 +94,37 @@ func processes(t *testing.T, trials int) {
 		defer res.Body.Close()
 		return res.StatusCode == 200 && json.NewDecoder(res.Body).Decode(dst) == nil
 	}
+	crash := func(cmd *exec.Cmd) {
+		check(t, cmd.Process.Kill())
+		if err := cmd.Wait(); err == nil {
+			t.Fatal("expected forced termination")
+		}
+		client.CloseIdleConnections()
+	}
+	return processHarness{url, spawn, get, crash, &client}
+}
+
+func (h processHarness) start(t *testing.T, extra ...string) *exec.Cmd {
+	for _, addr := range []string{"127.0.0.1:8080", "127.0.0.1:9090"} {
+		l, err := net.Listen("tcp", addr)
+		check(t, err)
+		l.Close()
+	}
+	args := append([]string{"-storage", "postgres", "-mode", "distributed", "-worker-wait", "30s"}, extra...)
+	cmd := h.spawn("coordinator", args...)
+	waitFor(t, func() bool { return h.get("/workflows", new(any)) })
+	return cmd
+}
+
+func processes(t *testing.T, trials int) {
+	h := newHarness(t, trials == 0)
+	url, spawn, get, crash, client := h.url, h.spawn, h.get, h.crash, h.client
 	start := func(types ...string) *exec.Cmd {
-		for _, addr := range []string{"127.0.0.1:8080", "127.0.0.1:9090"} {
-			l, err := net.Listen("tcp", addr)
-			check(t, err)
-			l.Close()
-		}
-		args := []string{"-storage", "postgres", "-mode", "distributed", "-worker-wait", "30s"}
+		var args []string
 		if trials > 0 {
-			args = append(args, "-lease", "600ms", "-worker-timeout", "1s")
+			args = []string{"-lease", "600ms", "-worker-timeout", "1s"}
 		}
-		cmd := spawn("coordinator", args...)
-		waitFor(t, func() bool { return get("/workflows", new(any)) })
+		cmd := h.start(t, args...)
 		for _, kind := range types {
 			spawn("worker", "-id", kind, "-types", kind)
 		}
@@ -103,13 +133,6 @@ func processes(t *testing.T, trials int) {
 			return get("/workers", &view) && len(view.Workers) == len(types)
 		})
 		return cmd
-	}
-	crash := func(cmd *exec.Cmd) {
-		check(t, cmd.Process.Kill())
-		if err := cmd.Wait(); err == nil {
-			t.Fatal("expected forced termination")
-		}
-		client.CloseIdleConnections()
 	}
 	submit := func(ms uint32, policy ...workflow.RetryPolicy) string {
 		d := chain()

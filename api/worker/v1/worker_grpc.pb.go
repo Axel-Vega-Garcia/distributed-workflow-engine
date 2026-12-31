@@ -19,7 +19,8 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	WorkerService_Connect_FullMethodName = "/workflow.worker.v1.WorkerService/Connect"
+	WorkerService_Connect_FullMethodName   = "/workflow.worker.v1.WorkerService/Connect"
+	WorkerService_Increment_FullMethodName = "/workflow.worker.v1.WorkerService/Increment"
 )
 
 // WorkerServiceClient is the client API for WorkerService service.
@@ -30,6 +31,7 @@ const (
 // the session and makes all unconfirmed assignments uncertain.
 type WorkerServiceClient interface {
 	Connect(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[WorkerEvent, CoordinatorEvent], error)
+	Increment(ctx context.Context, in *IncrementRequest, opts ...grpc.CallOption) (*CounterResult, error)
 }
 
 type workerServiceClient struct {
@@ -53,6 +55,16 @@ func (c *workerServiceClient) Connect(ctx context.Context, opts ...grpc.CallOpti
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type WorkerService_ConnectClient = grpc.BidiStreamingClient[WorkerEvent, CoordinatorEvent]
 
+func (c *workerServiceClient) Increment(ctx context.Context, in *IncrementRequest, opts ...grpc.CallOption) (*CounterResult, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CounterResult)
+	err := c.cc.Invoke(ctx, WorkerService_Increment_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // WorkerServiceServer is the server API for WorkerService service.
 // All implementations must embed UnimplementedWorkerServiceServer
 // for forward compatibility.
@@ -61,6 +73,7 @@ type WorkerService_ConnectClient = grpc.BidiStreamingClient[WorkerEvent, Coordin
 // the session and makes all unconfirmed assignments uncertain.
 type WorkerServiceServer interface {
 	Connect(grpc.BidiStreamingServer[WorkerEvent, CoordinatorEvent]) error
+	Increment(context.Context, *IncrementRequest) (*CounterResult, error)
 	mustEmbedUnimplementedWorkerServiceServer()
 }
 
@@ -73,6 +86,9 @@ type UnimplementedWorkerServiceServer struct{}
 
 func (UnimplementedWorkerServiceServer) Connect(grpc.BidiStreamingServer[WorkerEvent, CoordinatorEvent]) error {
 	return status.Error(codes.Unimplemented, "method Connect not implemented")
+}
+func (UnimplementedWorkerServiceServer) Increment(context.Context, *IncrementRequest) (*CounterResult, error) {
+	return nil, status.Error(codes.Unimplemented, "method Increment not implemented")
 }
 func (UnimplementedWorkerServiceServer) mustEmbedUnimplementedWorkerServiceServer() {}
 func (UnimplementedWorkerServiceServer) testEmbeddedByValue()                       {}
@@ -102,13 +118,36 @@ func _WorkerService_Connect_Handler(srv interface{}, stream grpc.ServerStream) e
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type WorkerService_ConnectServer = grpc.BidiStreamingServer[WorkerEvent, CoordinatorEvent]
 
+func _WorkerService_Increment_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(IncrementRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(WorkerServiceServer).Increment(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: WorkerService_Increment_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(WorkerServiceServer).Increment(ctx, req.(*IncrementRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // WorkerService_ServiceDesc is the grpc.ServiceDesc for WorkerService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
 var WorkerService_ServiceDesc = grpc.ServiceDesc{
 	ServiceName: "workflow.worker.v1.WorkerService",
 	HandlerType: (*WorkerServiceServer)(nil),
-	Methods:     []grpc.MethodDesc{},
+	Methods: []grpc.MethodDesc{
+		{
+			MethodName: "Increment",
+			Handler:    _WorkerService_Increment_Handler,
+		},
+	},
 	Streams: []grpc.StreamDesc{
 		{
 			StreamName:    "Connect",

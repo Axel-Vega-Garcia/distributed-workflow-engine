@@ -8,6 +8,18 @@ option go_package = "github.com/Axel-Vega-Garcia/distributed-workflow-engine/api
 // the session and makes all unconfirmed assignments uncertain.
 service WorkerService {
   rpc Connect(stream WorkerEvent) returns (stream CoordinatorEvent);
+  rpc Increment(IncrementRequest) returns (CounterResult);
+}
+
+message IncrementRequest {
+  AssignmentKey key = 1;
+  string idempotency_key = 2;
+  string counter = 3;
+}
+
+message CounterResult {
+  int64 value = 1;
+  bool replayed = 2;
 }
 
 message WorkerEvent {
@@ -50,6 +62,7 @@ message Assignment {
   string name = 3;
   uint32 duration_ms = 4;
   uint32 lease_ms = 5;
+  string idempotency_key = 6;
 }
 
 message Completion {
@@ -59,6 +72,7 @@ message Completion {
     SUCCEEDED = 1;
     FAILED = 2;
     CANCELED = 3;
+    UNCERTAIN = 4;
   }
   Outcome outcome = 2;
   string error = 3;

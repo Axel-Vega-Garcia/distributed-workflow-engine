@@ -28,6 +28,7 @@ const (
 	Completion_SUCCEEDED           Completion_Outcome = 1
 	Completion_FAILED              Completion_Outcome = 2
 	Completion_CANCELED            Completion_Outcome = 3
+	Completion_UNCERTAIN           Completion_Outcome = 4
 )
 
 // Enum value maps for Completion_Outcome.
@@ -37,12 +38,14 @@ var (
 		1: "SUCCEEDED",
 		2: "FAILED",
 		3: "CANCELED",
+		4: "UNCERTAIN",
 	}
 	Completion_Outcome_value = map[string]int32{
 		"OUTCOME_UNSPECIFIED": 0,
 		"SUCCEEDED":           1,
 		"FAILED":              2,
 		"CANCELED":            3,
+		"UNCERTAIN":           4,
 	}
 )
 
@@ -70,7 +73,119 @@ func (x Completion_Outcome) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use Completion_Outcome.Descriptor instead.
 func (Completion_Outcome) EnumDescriptor() ([]byte, []int) {
-	return file_api_worker_v1_worker_proto_rawDescGZIP(), []int{5, 0}
+	return file_api_worker_v1_worker_proto_rawDescGZIP(), []int{7, 0}
+}
+
+type IncrementRequest struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Key            *AssignmentKey         `protobuf:"bytes,1,opt,name=key,proto3" json:"key,omitempty"`
+	IdempotencyKey string                 `protobuf:"bytes,2,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
+	Counter        string                 `protobuf:"bytes,3,opt,name=counter,proto3" json:"counter,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *IncrementRequest) Reset() {
+	*x = IncrementRequest{}
+	mi := &file_api_worker_v1_worker_proto_msgTypes[0]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *IncrementRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*IncrementRequest) ProtoMessage() {}
+
+func (x *IncrementRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_worker_v1_worker_proto_msgTypes[0]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use IncrementRequest.ProtoReflect.Descriptor instead.
+func (*IncrementRequest) Descriptor() ([]byte, []int) {
+	return file_api_worker_v1_worker_proto_rawDescGZIP(), []int{0}
+}
+
+func (x *IncrementRequest) GetKey() *AssignmentKey {
+	if x != nil {
+		return x.Key
+	}
+	return nil
+}
+
+func (x *IncrementRequest) GetIdempotencyKey() string {
+	if x != nil {
+		return x.IdempotencyKey
+	}
+	return ""
+}
+
+func (x *IncrementRequest) GetCounter() string {
+	if x != nil {
+		return x.Counter
+	}
+	return ""
+}
+
+type CounterResult struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Value         int64                  `protobuf:"varint,1,opt,name=value,proto3" json:"value,omitempty"`
+	Replayed      bool                   `protobuf:"varint,2,opt,name=replayed,proto3" json:"replayed,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CounterResult) Reset() {
+	*x = CounterResult{}
+	mi := &file_api_worker_v1_worker_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CounterResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CounterResult) ProtoMessage() {}
+
+func (x *CounterResult) ProtoReflect() protoreflect.Message {
+	mi := &file_api_worker_v1_worker_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CounterResult.ProtoReflect.Descriptor instead.
+func (*CounterResult) Descriptor() ([]byte, []int) {
+	return file_api_worker_v1_worker_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *CounterResult) GetValue() int64 {
+	if x != nil {
+		return x.Value
+	}
+	return 0
+}
+
+func (x *CounterResult) GetReplayed() bool {
+	if x != nil {
+		return x.Replayed
+	}
+	return false
 }
 
 type WorkerEvent struct {
@@ -89,7 +204,7 @@ type WorkerEvent struct {
 
 func (x *WorkerEvent) Reset() {
 	*x = WorkerEvent{}
-	mi := &file_api_worker_v1_worker_proto_msgTypes[0]
+	mi := &file_api_worker_v1_worker_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -101,7 +216,7 @@ func (x *WorkerEvent) String() string {
 func (*WorkerEvent) ProtoMessage() {}
 
 func (x *WorkerEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_api_worker_v1_worker_proto_msgTypes[0]
+	mi := &file_api_worker_v1_worker_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -114,7 +229,7 @@ func (x *WorkerEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WorkerEvent.ProtoReflect.Descriptor instead.
 func (*WorkerEvent) Descriptor() ([]byte, []int) {
-	return file_api_worker_v1_worker_proto_rawDescGZIP(), []int{0}
+	return file_api_worker_v1_worker_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *WorkerEvent) GetEvent() isWorkerEvent_Event {
@@ -217,7 +332,7 @@ type CoordinatorEvent struct {
 
 func (x *CoordinatorEvent) Reset() {
 	*x = CoordinatorEvent{}
-	mi := &file_api_worker_v1_worker_proto_msgTypes[1]
+	mi := &file_api_worker_v1_worker_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -229,7 +344,7 @@ func (x *CoordinatorEvent) String() string {
 func (*CoordinatorEvent) ProtoMessage() {}
 
 func (x *CoordinatorEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_api_worker_v1_worker_proto_msgTypes[1]
+	mi := &file_api_worker_v1_worker_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -242,7 +357,7 @@ func (x *CoordinatorEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CoordinatorEvent.ProtoReflect.Descriptor instead.
 func (*CoordinatorEvent) Descriptor() ([]byte, []int) {
-	return file_api_worker_v1_worker_proto_rawDescGZIP(), []int{1}
+	return file_api_worker_v1_worker_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *CoordinatorEvent) GetEvent() isCoordinatorEvent_Event {
@@ -313,7 +428,7 @@ type Register struct {
 
 func (x *Register) Reset() {
 	*x = Register{}
-	mi := &file_api_worker_v1_worker_proto_msgTypes[2]
+	mi := &file_api_worker_v1_worker_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -325,7 +440,7 @@ func (x *Register) String() string {
 func (*Register) ProtoMessage() {}
 
 func (x *Register) ProtoReflect() protoreflect.Message {
-	mi := &file_api_worker_v1_worker_proto_msgTypes[2]
+	mi := &file_api_worker_v1_worker_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -338,7 +453,7 @@ func (x *Register) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Register.ProtoReflect.Descriptor instead.
 func (*Register) Descriptor() ([]byte, []int) {
-	return file_api_worker_v1_worker_proto_rawDescGZIP(), []int{2}
+	return file_api_worker_v1_worker_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *Register) GetWorkerId() string {
@@ -383,7 +498,7 @@ type AssignmentKey struct {
 
 func (x *AssignmentKey) Reset() {
 	*x = AssignmentKey{}
-	mi := &file_api_worker_v1_worker_proto_msgTypes[3]
+	mi := &file_api_worker_v1_worker_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -395,7 +510,7 @@ func (x *AssignmentKey) String() string {
 func (*AssignmentKey) ProtoMessage() {}
 
 func (x *AssignmentKey) ProtoReflect() protoreflect.Message {
-	mi := &file_api_worker_v1_worker_proto_msgTypes[3]
+	mi := &file_api_worker_v1_worker_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -408,7 +523,7 @@ func (x *AssignmentKey) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AssignmentKey.ProtoReflect.Descriptor instead.
 func (*AssignmentKey) Descriptor() ([]byte, []int) {
-	return file_api_worker_v1_worker_proto_rawDescGZIP(), []int{3}
+	return file_api_worker_v1_worker_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *AssignmentKey) GetSessionId() string {
@@ -447,19 +562,20 @@ func (x *AssignmentKey) GetFence() uint32 {
 }
 
 type Assignment struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Key           *AssignmentKey         `protobuf:"bytes,1,opt,name=key,proto3" json:"key,omitempty"`
-	TaskType      string                 `protobuf:"bytes,2,opt,name=task_type,json=taskType,proto3" json:"task_type,omitempty"`
-	Name          string                 `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`
-	DurationMs    uint32                 `protobuf:"varint,4,opt,name=duration_ms,json=durationMs,proto3" json:"duration_ms,omitempty"`
-	LeaseMs       uint32                 `protobuf:"varint,5,opt,name=lease_ms,json=leaseMs,proto3" json:"lease_ms,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Key            *AssignmentKey         `protobuf:"bytes,1,opt,name=key,proto3" json:"key,omitempty"`
+	TaskType       string                 `protobuf:"bytes,2,opt,name=task_type,json=taskType,proto3" json:"task_type,omitempty"`
+	Name           string                 `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`
+	DurationMs     uint32                 `protobuf:"varint,4,opt,name=duration_ms,json=durationMs,proto3" json:"duration_ms,omitempty"`
+	LeaseMs        uint32                 `protobuf:"varint,5,opt,name=lease_ms,json=leaseMs,proto3" json:"lease_ms,omitempty"`
+	IdempotencyKey string                 `protobuf:"bytes,6,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *Assignment) Reset() {
 	*x = Assignment{}
-	mi := &file_api_worker_v1_worker_proto_msgTypes[4]
+	mi := &file_api_worker_v1_worker_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -471,7 +587,7 @@ func (x *Assignment) String() string {
 func (*Assignment) ProtoMessage() {}
 
 func (x *Assignment) ProtoReflect() protoreflect.Message {
-	mi := &file_api_worker_v1_worker_proto_msgTypes[4]
+	mi := &file_api_worker_v1_worker_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -484,7 +600,7 @@ func (x *Assignment) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Assignment.ProtoReflect.Descriptor instead.
 func (*Assignment) Descriptor() ([]byte, []int) {
-	return file_api_worker_v1_worker_proto_rawDescGZIP(), []int{4}
+	return file_api_worker_v1_worker_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *Assignment) GetKey() *AssignmentKey {
@@ -522,6 +638,13 @@ func (x *Assignment) GetLeaseMs() uint32 {
 	return 0
 }
 
+func (x *Assignment) GetIdempotencyKey() string {
+	if x != nil {
+		return x.IdempotencyKey
+	}
+	return ""
+}
+
 type Completion struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Key           *AssignmentKey         `protobuf:"bytes,1,opt,name=key,proto3" json:"key,omitempty"`
@@ -534,7 +657,7 @@ type Completion struct {
 
 func (x *Completion) Reset() {
 	*x = Completion{}
-	mi := &file_api_worker_v1_worker_proto_msgTypes[5]
+	mi := &file_api_worker_v1_worker_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -546,7 +669,7 @@ func (x *Completion) String() string {
 func (*Completion) ProtoMessage() {}
 
 func (x *Completion) ProtoReflect() protoreflect.Message {
-	mi := &file_api_worker_v1_worker_proto_msgTypes[5]
+	mi := &file_api_worker_v1_worker_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -559,7 +682,7 @@ func (x *Completion) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Completion.ProtoReflect.Descriptor instead.
 func (*Completion) Descriptor() ([]byte, []int) {
-	return file_api_worker_v1_worker_proto_rawDescGZIP(), []int{5}
+	return file_api_worker_v1_worker_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *Completion) GetKey() *AssignmentKey {
@@ -594,7 +717,14 @@ var File_api_worker_v1_worker_proto protoreflect.FileDescriptor
 
 const file_api_worker_v1_worker_proto_rawDesc = "" +
 	"\n" +
-	"\x1aapi/worker/v1/worker.proto\x12\x12workflow.worker.v1\"\xbb\x02\n" +
+	"\x1aapi/worker/v1/worker.proto\x12\x12workflow.worker.v1\"\x8a\x01\n" +
+	"\x10IncrementRequest\x123\n" +
+	"\x03key\x18\x01 \x01(\v2!.workflow.worker.v1.AssignmentKeyR\x03key\x12'\n" +
+	"\x0fidempotency_key\x18\x02 \x01(\tR\x0eidempotencyKey\x12\x18\n" +
+	"\acounter\x18\x03 \x01(\tR\acounter\"A\n" +
+	"\rCounterResult\x12\x14\n" +
+	"\x05value\x18\x01 \x01(\x03R\x05value\x12\x1a\n" +
+	"\breplayed\x18\x02 \x01(\bR\breplayed\"\xbb\x02\n" +
 	"\vWorkerEvent\x12:\n" +
 	"\bregister\x18\x01 \x01(\v2\x1c.workflow.worker.v1.RegisterH\x00R\bregister\x12=\n" +
 	"\astarted\x18\x02 \x01(\v2!.workflow.worker.v1.AssignmentKeyH\x00R\astarted\x12>\n" +
@@ -620,7 +750,7 @@ const file_api_worker_v1_worker_proto_rawDesc = "" +
 	"\rassignment_id\x18\x02 \x01(\tR\fassignmentId\x12!\n" +
 	"\fexecution_id\x18\x03 \x01(\tR\vexecutionId\x12\x17\n" +
 	"\atask_id\x18\x04 \x01(\tR\x06taskId\x12\x14\n" +
-	"\x05fence\x18\x05 \x01(\rR\x05fence\"\xae\x01\n" +
+	"\x05fence\x18\x05 \x01(\rR\x05fence\"\xd7\x01\n" +
 	"\n" +
 	"Assignment\x123\n" +
 	"\x03key\x18\x01 \x01(\v2!.workflow.worker.v1.AssignmentKeyR\x03key\x12\x1b\n" +
@@ -628,21 +758,24 @@ const file_api_worker_v1_worker_proto_rawDesc = "" +
 	"\x04name\x18\x03 \x01(\tR\x04name\x12\x1f\n" +
 	"\vduration_ms\x18\x04 \x01(\rR\n" +
 	"durationMs\x12\x19\n" +
-	"\blease_ms\x18\x05 \x01(\rR\aleaseMs\"\x84\x02\n" +
+	"\blease_ms\x18\x05 \x01(\rR\aleaseMs\x12'\n" +
+	"\x0fidempotency_key\x18\x06 \x01(\tR\x0eidempotencyKey\"\x93\x02\n" +
 	"\n" +
 	"Completion\x123\n" +
 	"\x03key\x18\x01 \x01(\v2!.workflow.worker.v1.AssignmentKeyR\x03key\x12@\n" +
 	"\aoutcome\x18\x02 \x01(\x0e2&.workflow.worker.v1.Completion.OutcomeR\aoutcome\x12\x14\n" +
 	"\x05error\x18\x03 \x01(\tR\x05error\x12\x1c\n" +
-	"\tpermanent\x18\x04 \x01(\bR\tpermanent\"K\n" +
+	"\tpermanent\x18\x04 \x01(\bR\tpermanent\"Z\n" +
 	"\aOutcome\x12\x17\n" +
 	"\x13OUTCOME_UNSPECIFIED\x10\x00\x12\r\n" +
 	"\tSUCCEEDED\x10\x01\x12\n" +
 	"\n" +
 	"\x06FAILED\x10\x02\x12\f\n" +
-	"\bCANCELED\x10\x032e\n" +
+	"\bCANCELED\x10\x03\x12\r\n" +
+	"\tUNCERTAIN\x10\x042\xbb\x01\n" +
 	"\rWorkerService\x12T\n" +
-	"\aConnect\x12\x1f.workflow.worker.v1.WorkerEvent\x1a$.workflow.worker.v1.CoordinatorEvent(\x010\x01BPZNgithub.com/Axel-Vega-Garcia/distributed-workflow-engine/api/worker/v1;workerv1b\x06proto3"
+	"\aConnect\x12\x1f.workflow.worker.v1.WorkerEvent\x1a$.workflow.worker.v1.CoordinatorEvent(\x010\x01\x12T\n" +
+	"\tIncrement\x12$.workflow.worker.v1.IncrementRequest\x1a!.workflow.worker.v1.CounterResultBPZNgithub.com/Axel-Vega-Garcia/distributed-workflow-engine/api/worker/v1;workerv1b\x06proto3"
 
 var (
 	file_api_worker_v1_worker_proto_rawDescOnce sync.Once
@@ -657,33 +790,38 @@ func file_api_worker_v1_worker_proto_rawDescGZIP() []byte {
 }
 
 var file_api_worker_v1_worker_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_api_worker_v1_worker_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
+var file_api_worker_v1_worker_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
 var file_api_worker_v1_worker_proto_goTypes = []any{
 	(Completion_Outcome)(0),  // 0: workflow.worker.v1.Completion.Outcome
-	(*WorkerEvent)(nil),      // 1: workflow.worker.v1.WorkerEvent
-	(*CoordinatorEvent)(nil), // 2: workflow.worker.v1.CoordinatorEvent
-	(*Register)(nil),         // 3: workflow.worker.v1.Register
-	(*AssignmentKey)(nil),    // 4: workflow.worker.v1.AssignmentKey
-	(*Assignment)(nil),       // 5: workflow.worker.v1.Assignment
-	(*Completion)(nil),       // 6: workflow.worker.v1.Completion
+	(*IncrementRequest)(nil), // 1: workflow.worker.v1.IncrementRequest
+	(*CounterResult)(nil),    // 2: workflow.worker.v1.CounterResult
+	(*WorkerEvent)(nil),      // 3: workflow.worker.v1.WorkerEvent
+	(*CoordinatorEvent)(nil), // 4: workflow.worker.v1.CoordinatorEvent
+	(*Register)(nil),         // 5: workflow.worker.v1.Register
+	(*AssignmentKey)(nil),    // 6: workflow.worker.v1.AssignmentKey
+	(*Assignment)(nil),       // 7: workflow.worker.v1.Assignment
+	(*Completion)(nil),       // 8: workflow.worker.v1.Completion
 }
 var file_api_worker_v1_worker_proto_depIdxs = []int32{
-	3,  // 0: workflow.worker.v1.WorkerEvent.register:type_name -> workflow.worker.v1.Register
-	4,  // 1: workflow.worker.v1.WorkerEvent.started:type_name -> workflow.worker.v1.AssignmentKey
-	6,  // 2: workflow.worker.v1.WorkerEvent.completed:type_name -> workflow.worker.v1.Completion
-	4,  // 3: workflow.worker.v1.WorkerEvent.renew:type_name -> workflow.worker.v1.AssignmentKey
-	5,  // 4: workflow.worker.v1.CoordinatorEvent.assign:type_name -> workflow.worker.v1.Assignment
-	4,  // 5: workflow.worker.v1.CoordinatorEvent.cancel:type_name -> workflow.worker.v1.AssignmentKey
-	4,  // 6: workflow.worker.v1.Assignment.key:type_name -> workflow.worker.v1.AssignmentKey
-	4,  // 7: workflow.worker.v1.Completion.key:type_name -> workflow.worker.v1.AssignmentKey
-	0,  // 8: workflow.worker.v1.Completion.outcome:type_name -> workflow.worker.v1.Completion.Outcome
-	1,  // 9: workflow.worker.v1.WorkerService.Connect:input_type -> workflow.worker.v1.WorkerEvent
-	2,  // 10: workflow.worker.v1.WorkerService.Connect:output_type -> workflow.worker.v1.CoordinatorEvent
-	10, // [10:11] is the sub-list for method output_type
-	9,  // [9:10] is the sub-list for method input_type
-	9,  // [9:9] is the sub-list for extension type_name
-	9,  // [9:9] is the sub-list for extension extendee
-	0,  // [0:9] is the sub-list for field type_name
+	6,  // 0: workflow.worker.v1.IncrementRequest.key:type_name -> workflow.worker.v1.AssignmentKey
+	5,  // 1: workflow.worker.v1.WorkerEvent.register:type_name -> workflow.worker.v1.Register
+	6,  // 2: workflow.worker.v1.WorkerEvent.started:type_name -> workflow.worker.v1.AssignmentKey
+	8,  // 3: workflow.worker.v1.WorkerEvent.completed:type_name -> workflow.worker.v1.Completion
+	6,  // 4: workflow.worker.v1.WorkerEvent.renew:type_name -> workflow.worker.v1.AssignmentKey
+	7,  // 5: workflow.worker.v1.CoordinatorEvent.assign:type_name -> workflow.worker.v1.Assignment
+	6,  // 6: workflow.worker.v1.CoordinatorEvent.cancel:type_name -> workflow.worker.v1.AssignmentKey
+	6,  // 7: workflow.worker.v1.Assignment.key:type_name -> workflow.worker.v1.AssignmentKey
+	6,  // 8: workflow.worker.v1.Completion.key:type_name -> workflow.worker.v1.AssignmentKey
+	0,  // 9: workflow.worker.v1.Completion.outcome:type_name -> workflow.worker.v1.Completion.Outcome
+	3,  // 10: workflow.worker.v1.WorkerService.Connect:input_type -> workflow.worker.v1.WorkerEvent
+	1,  // 11: workflow.worker.v1.WorkerService.Increment:input_type -> workflow.worker.v1.IncrementRequest
+	4,  // 12: workflow.worker.v1.WorkerService.Connect:output_type -> workflow.worker.v1.CoordinatorEvent
+	2,  // 13: workflow.worker.v1.WorkerService.Increment:output_type -> workflow.worker.v1.CounterResult
+	12, // [12:14] is the sub-list for method output_type
+	10, // [10:12] is the sub-list for method input_type
+	10, // [10:10] is the sub-list for extension type_name
+	10, // [10:10] is the sub-list for extension extendee
+	0,  // [0:10] is the sub-list for field type_name
 }
 
 func init() { file_api_worker_v1_worker_proto_init() }
@@ -691,14 +829,14 @@ func file_api_worker_v1_worker_proto_init() {
 	if File_api_worker_v1_worker_proto != nil {
 		return
 	}
-	file_api_worker_v1_worker_proto_msgTypes[0].OneofWrappers = []any{
+	file_api_worker_v1_worker_proto_msgTypes[2].OneofWrappers = []any{
 		(*WorkerEvent_Register)(nil),
 		(*WorkerEvent_Started)(nil),
 		(*WorkerEvent_Completed)(nil),
 		(*WorkerEvent_HeartbeatSession)(nil),
 		(*WorkerEvent_Renew)(nil),
 	}
-	file_api_worker_v1_worker_proto_msgTypes[1].OneofWrappers = []any{
+	file_api_worker_v1_worker_proto_msgTypes[3].OneofWrappers = []any{
 		(*CoordinatorEvent_SessionId)(nil),
 		(*CoordinatorEvent_Assign)(nil),
 		(*CoordinatorEvent_Cancel)(nil),
@@ -709,7 +847,7 @@ func file_api_worker_v1_worker_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_worker_v1_worker_proto_rawDesc), len(file_api_worker_v1_worker_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   6,
+			NumMessages:   8,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
