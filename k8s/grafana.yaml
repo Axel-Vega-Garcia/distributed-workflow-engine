@@ -1,0 +1,48 @@
+apiVersion: v1
+kind: Service
+metadata: {name: grafana}
+spec:
+  selector: {app: grafana}
+  ports:
+    - {name: http, port: 3000, targetPort: http}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: grafana}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: grafana}
+  template:
+    metadata:
+      labels: {app: grafana}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: grafana
+          image: grafana/grafana:12.1.1
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          ports:
+            - {name: http, containerPort: 3000}
+          resources:
+            requests: {cpu: 50m, memory: 160Mi}
+            limits: {cpu: 1000m, memory: 512Mi}
+          env:
+            - name: GF_SECURITY_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: grafana, key: password}
+            - {name: GF_ANALYTICS_REPORTING_ENABLED, value: "false"}
+          readinessProbe:
+            httpGet: {path: /api/health, port: http}
+          volumeMounts:
+            - {name: config, mountPath: /dashboards/workflows.json, subPath: workflows.json}
+            - {name: config, mountPath: /etc/grafana/provisioning/dashboards/workflows.yml, subPath: workflows.yml}
+            - {name: config, mountPath: /etc/grafana/provisioning/datasources/prometheus.yml, subPath: prometheus.yml}
+      volumes:
+        - name: config
+          configMap: {name: provisioning}

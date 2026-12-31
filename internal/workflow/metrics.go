@@ -115,8 +115,10 @@ func (s *scheduler) finishMetrics() {
 
 func (mgr *Manager) Ready() bool {
 	mgr.mu.RLock()
-	defer mgr.mu.RUnlock()
-	return !mgr.closing && !mgr.StorageFailed() && len(mgr.active) < mgr.limit
+	available := !mgr.closing && !mgr.StorageFailed() && len(mgr.active) < mgr.limit
+	probe, durable := mgr.store.(interface{ Ready() bool })
+	mgr.mu.RUnlock()
+	return available && (!durable || probe.Ready())
 }
 
 func observeRestore(start time.Time, err error) {

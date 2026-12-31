@@ -384,8 +384,18 @@ func TestAssignmentRollbackBlocksSend(t *testing.T) {
 func TestDisconnectedOwnerRejectsSubmission(t *testing.T) {
 	s := openTest(t, testURL(t))
 	m := local(t, s, coordinator.DemoEngine())
+	if !m.Ready() {
+		t.Fatal("healthy owner not ready")
+	}
 	check(t, s.owner.Conn().Close(t.Context()))
 	h := coordinator.Routes(m)
+	for path, status := range map[string]int{"/healthz": 200, "/readyz": 503} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		if w.Code != status {
+			t.Fatalf("%s: got %d, want %d", path, w.Code, status)
+		}
+	}
 	for range 2 {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/workflows", strings.NewReader(`{"id":"x","tasks":[{"id":"a","type":"noop"}]}`)))

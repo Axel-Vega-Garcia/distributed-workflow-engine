@@ -1,0 +1,59 @@
+apiVersion: v1
+kind: Service
+metadata: {name: coordinator}
+spec:
+  selector: {app: coordinator}
+  ports:
+    - {name: http, port: 8080, targetPort: http}
+    - {name: grpc, port: 9090, targetPort: grpc}
+    - {name: metrics, port: 9464, targetPort: metrics}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: coordinator}
+spec:
+  strategy: {type: Recreate}
+  replicas: 1
+  selector:
+    matchLabels: {app: coordinator}
+  template:
+    metadata:
+      labels: {app: coordinator}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: coordinator
+          image: dwe-coordinator:m8
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+            runAsNonRoot: true
+            readOnlyRootFilesystem: true
+          ports:
+            - {name: http, containerPort: 8080}
+            - {name: grpc, containerPort: 9090}
+            - {name: metrics, containerPort: 9464}
+          resources:
+            requests: {cpu: 100m, memory: 48Mi}
+            limits: {cpu: 1000m, memory: 256Mi}
+          args: [-storage, postgres, -mode, distributed, -grpc-addr, ":9090", -metrics-addr, ":9464", -workers, "16", -worker-wait, 60s]
+          env:
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: database, key: password}
+            - name: DWE_DATABASE_URL
+              value: postgres://workflow:$(DB_PASSWORD)@postgres/workflow?sslmode=disable
+          startupProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 2
+            failureThreshold: 30
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            timeoutSeconds: 3
+            periodSeconds: 3
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            timeoutSeconds: 2

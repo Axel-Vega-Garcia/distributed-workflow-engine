@@ -966,6 +966,80 @@ go test -count=1 -v ./internal/postgres -run '^Test(WorkerRecovery|CounterCrashR
 Remove-Item Env:DWE_TRIALS
 ```
 
+## Milestone 8 — single-node Kubernetes
+
+December 31, 2026, working tree over `e815af9`, same Windows laptop and
+Docker Desktop as Milestone 7. kind 0.30.0, Kubernetes 1.34.0, kubectl
+1.36.1. One Linux node, no host isolation. PostgreSQL 17 with default
+settings, synchronous writer, migrations 001–003, standard 1 GiB PVC.
+Coordinator and PostgreSQL limits were 1 CPU and 256 and 512 MiB respectively.
+Each worker had 500m CPU, 128 MiB and two slots. Workflow concurrency
+within a run was capped at 16 tasks. Prometheus and Grafana were running.
+
+Follow the [local runbook](../README.md#local-kubernetes-in-vs-code),
+forward the coordinator to 18080, and run
+`python scripts/kube_bench.py --failures 3` on the isolated cluster.
+Use no other submissions. The script also supports omitting the destructive
+failure trials. The final scaling pass below used that option. Each row
+is the median of three successive workflows of 32 independent 250 ms waits.
+Time uses coordinator creation and finish timestamps, excluding client
+and final commit response latency. Throughput divides 32 by that interval.
+Scheduling uses nearest-rank ready-to-assignment percentiles per run.
+Registration is one sample from invoking scale until the API reports
+the requested count (50 ms polling), including scale-down for the first row.
+
+| Workers | Registration s | Duration s | Tasks/s | Scheduling P50/P95 ms |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 0.125 | 4.162 | 7.688 | 1840.53 / 3903.65 |
+| 2 | 0.593 | 2.233 | 14.332 | 899.39 / 1967.27 |
+| 4 | 0.563 | 1.079 | 29.651 | 314.06 / 822.47 |
+| 8 | 0.656 | 0.649 | 49.301 | 60.61 / 387.30 |
+
+All requested workers participated. The 6.41× throughput ratio applies
+only to this single-node simulated I/O workload. Scaling back to two took
+1.25 s. One warm apply from zero replicas to StatefulSet rollout and all
+Deployments available took 22.95 s including one coordinator startup
+restart. Cold deployment included an image import failure and manual
+correction, so there is no clean cold timing.
+
+Three force deletions during the five-second middle task of recovery.json
+all preserved the first assignment and succeeded on another worker.
+Seconds from delete command to registry removal, replacement running
+and workflow success were 0.157/2.891/7.907, 0.125/2.890/7.906 and
+0.109/2.953/7.953. These include kubectl and polling overhead.
+
+Initial fault checks before adding worker reconnect used Kubernetes
+container restarts. A kill immediately followed by pod deletion recorded
+graceful cancellation. To isolate abrupt loss, suspend the running
+coordinator container on the kind node with SIGSTOP before force deletion
+during the same middle task. The replacement initially rejected concurrent
+ownership, became ready after 29.02 s and completed at 35.83 s with the
+original first assignment and attempts 1/2/1. Repeated replacements led to
+worker backoff around 53 s. With reconnect enabled, one idle
+`kubectl -n dwe rollout restart deployment/coordinator` took 6.26 s
+through two registrations without worker restarts. These are different
+experiments. Recreating postgres-0 retained the PV, 17 successes, one
+cancellation and the counter. Liveness stayed 200 while readiness was 503.
+
+For the counter check, scale workers to zero, forward coordinator gRPC to
+9090 and use the Milestone 6 native test worker with the after-commit barrier.
+After killing that process and scaling to two pods, PostgreSQL showed lost
+and successful attempts with result 1, one replay and orders=1. This
+injection used a native worker against the cluster. Prometheus reported
+four retries, four recovered tasks and one suppression including the three
+worker pod trials. Four worker targets and the coordinator were up after
+scale-out. Removed targets can briefly show down after scale-in. Grafana
+data source health passed and all 36 expressions from 14 panels executed.
+
+One initial idle sample from `kubectl get --raw /api/v1/nodes/dwe8-control-plane/proxy/stats/summary`
+gave CPU millicores and working-set MiB of 3.52/9.17 coordinator,
+11.61/5.91 and 8.58/4.97 workers, 25.03/37.82 PostgreSQL, 1.57/19.58
+Prometheus and 4.45/95.76 Grafana. These are point observations.
+Final formatting, vet, full PostgreSQL/process and race checks passed.
+Using the earlier cross-package coverage commands yielded 73 top-level
+passes, 62 subtest passes, no skips and 76.8% coverage (82.0% excluding
+generated bindings).
+
 ## Future performance and reliability measurements
 
 Multi-machine throughput, application workload latency and recovery under

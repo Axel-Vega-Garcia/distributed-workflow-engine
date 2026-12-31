@@ -67,6 +67,20 @@ func Open(url string) (*Store, error) {
 	return s, nil
 }
 
+// Ready probes the lock-owning session. A fresh pool connection could
+// succeed even after the coordinator lost exclusive ownership.
+func (s *Store) Ready() bool {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	select {
+	case s.gate <- struct{}{}:
+		defer func() { <-s.gate }()
+	case <-ctx.Done():
+		return false
+	}
+	return s.owner != nil && s.owner.Conn().Ping(ctx) == nil
+}
+
 func (s *Store) RegisterMetrics() {
 	telemetry.GaugeFunc("postgres_pool_utilization", "Acquired connections divided by pool limit", func() float64 {
 		stats := s.pool.Stat()

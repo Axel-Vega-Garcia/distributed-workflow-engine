@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -79,11 +80,21 @@ func Handler() http.Handler {
 	return mux
 }
 
+// WorkerSessions counts accepted sessions in this process.
+var WorkerSessions atomic.Int64
+
 func WorkerHandler() http.Handler {
 	registry := prometheus.NewRegistry()
 	registry.MustRegister(WorkerBusy, WorkerResults)
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", promhttp.HandlerFor(registry, promhttp.HandlerOpts{}))
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		if WorkerSessions.Load() == 0 {
+			http.Error(w, "not registered", http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
 	return mux
 }
 

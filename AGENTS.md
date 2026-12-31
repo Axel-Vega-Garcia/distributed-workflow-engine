@@ -105,11 +105,24 @@ queries during scraping. Preserve liveness independently of admission
 readiness. Test metrics during concurrent collection and failure injection.
 Record overhead and sampling limitations in docs/benchmarks.md.
 
+## Local Kubernetes
+
+Follow [the PowerShell runbook](README.md#local-kubernetes-in-vs-code)
+for image loading, Secret creation, deployment, port forwards, scaling,
+workflow submission, failure injection and PVC-preserving shutdown.
+Use the dedicated kind-dwe8 context and dwe namespace. Keep manifests
+in k8s and reuse monitoring files through root Kustomize generators.
+Keep one Recreate coordinator, session-aware worker readiness, headless
+worker DNS and one persistent PostgreSQL instance. Keep liveness independent
+of database readiness. Verify registrations and monitoring after replacement.
+Record single-node results separately from Compose and multi-host claims.
+Never delete the namespace, cluster or PVC as routine cleanup.
+
 ## Future milestones
 
 The following responsibilities describe future milestones.
 
-- Kubernetes, Terraform, and AWS will support deployment.
+- Terraform and AWS will support cloud deployment.
 
 ## Development conventions
 

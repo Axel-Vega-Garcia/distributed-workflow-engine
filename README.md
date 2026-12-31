@@ -113,8 +113,110 @@ committed replay responses. Database pool utilization includes the pinned writer
 
 `GET /healthz` confirms HTTP liveness. `GET /readyz` returns 503 during
 shutdown, after a detected storage failure or when workflow slots are full.
-It does not ping PostgreSQL or require compatible workers. Check worker
-capacity and storage errors separately.
+In PostgreSQL mode it also checks the advisory-lock connection with a
+one-second budget including writer queueing. It does not require workers.
+If that session dies, restore the database and restart the coordinator.
+
+## Local Kubernetes in VS Code
+
+Use Docker Desktop with Linux containers, kubectl with Kustomize and kind
+(tested with 0.30.0). The repository root [Kustomization](kustomization.yaml)
+packages the existing monitoring files as ConfigMaps. [k8s](k8s) contains
+one file per service. Unlike Compose, Kubernetes provides pod replacement,
+internal Services, readiness-based routing and a PVC. No host ports are
+published. Use a trusted, isolated local cluster since internal HTTP and
+gRPC lack authentication. Secrets are accessible to cluster administrators.
+
+Run from the repository root in PowerShell. The review environment already
+has the cluster, temporary kind binary, namespace and Secrets. Skip creation
+on that machine. Keep this kubeconfig separate from other clusters.
+
+```powershell
+$env:KUBECONFIG = "$env:TEMP\dwe8.config"
+$env:Path = "$env:TEMP\dwe8bin;$env:Path"
+# First use on a new machine only, with kind installed
+kind create cluster --name dwe8 --wait 120s
+kubectl --context kind-dwe8 create namespace dwe
+foreach ($name in 'database','grafana') {
+    kubectl --context kind-dwe8 -n dwe create secret generic $name --from-literal=password=$([guid]::NewGuid().ToString('N'))
+}
+```
+
+Use distinct URL-safe passwords. Keep the database Secret with the PVC.
+On subsequent runs set the two environment variables above and continue
+here. Skip builds and image loading if already loaded and unchanged.
+
+```powershell
+kubectl config use-context kind-dwe8
+docker build --build-arg SERVICE=coordinator -t dwe-coordinator:m8 .
+docker build --build-arg SERVICE=worker -t dwe-worker:m8-reconnect .
+kind load docker-image --name dwe8 dwe-coordinator:m8 dwe-worker:m8-reconnect
+kubectl -n dwe apply -k . --dry-run=server
+kubectl -n dwe apply -k .
+kubectl -n dwe rollout status statefulset/postgres
+kubectl -n dwe wait deploy --all --for=condition=Available --timeout=180s
+kubectl -n dwe get pods,pvc
+kubectl -n dwe port-forward svc/coordinator 18080:8080
+```
+
+Public upstream images pull on first start. The coordinator may restart
+while PostgreSQL initializes. When rebuilding an unchanged tag, restart
+that Deployment after loading the image. For each additional terminal
+set `$env:KUBECONFIG = "$env:TEMP\dwe8.config"` first. Run each port
+forward in its own terminal and restart it after pod replacement.
+
+```powershell
+kubectl -n dwe port-forward svc/prometheus 19091:9090
+kubectl -n dwe port-forward svc/grafana 13000:3000
+```
+
+Open [Prometheus targets](http://127.0.0.1:19091/targets) and
+[Grafana](http://127.0.0.1:13000/d/dwe-overview). Sign in as `admin`.
+Copy the password locally and clear the clipboard after use.
+
+```powershell
+$env:KUBECONFIG = "$env:TEMP\dwe8.config"
+$encoded = kubectl -n dwe get secret grafana -o jsonpath='{.data.password}'
+Set-Clipboard ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encoded)))
+$api = 'http://127.0.0.1:18080'
+kubectl -n dwe scale deployment/worker --replicas=4
+(Invoke-RestMethod "$api/workers").workers
+$run = Invoke-RestMethod "$api/workflows" -Method Post -ContentType application/json -InFile examples/parallel.json
+Start-Sleep 7
+(Invoke-RestMethod "$api/workflows/$($run.id)").tasks | Format-Table task_id,status,worker_id
+# Isolated test cluster only. Scales through 1/2/4/8, returns to two,
+# then force-deletes a busy worker in each recovery trial.
+python scripts/kube_bench.py --failures 3
+```
+
+The Python 3.11+ script requires the coordinator forward above and the
+dedicated kind-dwe8 cluster. Watch retries and recovery in Grafana.
+Forced deletion does not confirm process death. Only tasks explicitly
+allowing uncertain retries are eligible. Each worker uses its pod hostname
+and two slots (edit worker-settings in kustomization.yaml and reapply).
+The headless worker Service supplies DNS A records to Prometheus without
+API permissions. Worker readiness requires an accepted session. Workers
+drain local handlers and retry registration after disconnects.
+
+One Recreate coordinator runs migrations and holds the database lock.
+Graceful shutdown requests cancellation, so drain before maintenance.
+Abrupt loss invokes durable reconciliation. The single PostgreSQL 17
+StatefulSet uses the default StorageClass and a 1 GiB claim. Neither
+component provides high availability. After PostgreSQL replacement wait
+for readiness and run `kubectl -n dwe rollout restart deployment/coordinator`.
+If the admission limit is reached the coordinator Service can also lose
+its ready endpoint. Monitoring history is ephemeral.
+
+Stop forwards with Ctrl+C. In the dedicated cluster, stop idle services
+without deleting storage, then reapply the Kustomization to resume.
+
+```powershell
+kubectl --context kind-dwe8 -n dwe scale deploy --all --replicas=0
+kubectl --context kind-dwe8 -n dwe wait --for=delete pods -l app=coordinator --timeout=60s
+kubectl --context kind-dwe8 -n dwe scale statefulset/postgres --replicas=0
+```
+
+Deleting the namespace, claim or kind cluster can destroy the database.
 
 ## Durable execution with PostgreSQL
 
@@ -712,7 +814,8 @@ latency measurement limitations, and the longer CPU comparison.
 | 5a. Task recovery | Track attempts, heartbeat health, renewable leases, fencing and opt-in retries. |
 | 5b. Idempotent task effects | Commit a counter change and its receipt together and replay the result after a crash. |
 | 6. Operations | Package services with Docker, expose Prometheus metrics, and provision Grafana dashboards. |
-| 7. Durable workflow performance (current) | Profile persistence and reduce writer round trips and snapshot allocations. |
-| 8. Cloud deployment | Provision AWS infrastructure with Terraform and run the services on Kubernetes. |
+| 7. Durable workflow performance | Profile persistence and reduce writer round trips and snapshot allocations. |
+| 8. Local Kubernetes (current) | Scale independent pods and verify recovery against persistent storage. |
+| 9. Cloud deployment | Plan managed PostgreSQL and AWS infrastructure with Terraform. |
 
 See [AGENTS.md](AGENTS.md) for design boundaries and testing conventions.

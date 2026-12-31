@@ -62,6 +62,8 @@ func Work(ctx context.Context, conn grpc.ClientConnInterface, reg *pb.Register, 
 		return fmt.Errorf("missing session ID")
 	}
 	slog.Info("connected", "worker", reg.WorkerId, "session", session)
+	telemetry.WorkerSessions.Add(1)
+	defer telemetry.WorkerSessions.Add(-1)
 	incoming := make(chan *pb.CoordinatorEvent)
 	readErr := make(chan error, 1)
 	go func() {
